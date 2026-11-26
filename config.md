@@ -5,7 +5,7 @@ Ce module gère le maillage transversal entre cartes de révision (relations dia
 ## Options de l'éditeur et des liaisons
 
 - `assistant_panel_open` (booléen) : mémorise l'ouverture par défaut du volet latéral d'assistance à la rédaction dans la fenêtre d'édition.
-- `description_intelligente` (booléen) : active la génération ou l'affichage textuel synthétique du contexte médical lors du survol ou de l'association d'une carte liée.
+- `description_intelligente` (booléen) : active la génération ou l'affichage textuel synthétique du contexte médical lors du survol ou de l'association d'une carte liée. Si le nommage automatique ne convient pas sur un lien déjà créé, appuyer de nouveau sur `Ctrl+Alt+L` sur le badge `<kbd>` importe le recto complet de la carte cible en guise de titre.
 - `suggestions_de_liens` (booléen) : propose automatiquement des cartes complémentaires ou en relation étroite lors de l'édition.
 - `gui_mirror_cb_state` (booléen) : état par défaut de la case à cocher créant un lien réciproque (miroir) dans la carte distante associée.
 - `gui_recto_only_cb_state` (booléen) : état par défaut de la case à cocher limitant la visibilité du lien au seul côté question (recto).

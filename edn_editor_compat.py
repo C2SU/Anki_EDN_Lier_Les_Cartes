@@ -4,6 +4,7 @@ entre l'ancien éditeur Anki (aqt.editor.Editor) et le nouvel éditeur Svelte (a
 """
 
 from typing import Any, Callable, Optional
+import time
 import aqt
 from aqt import mw
 
@@ -59,11 +60,71 @@ def get_editor_note(editor: Any) -> Optional[Any]:
     return None
 
 
+def _is_webview_alive(wv: Any) -> bool:
+    """Retourne True si le QWebEngineView existe et n'a pas été détruit côté C++."""
+    if not wv:
+        return False
+    if sip:
+        try:
+            if sip.isdeleted(wv):
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def _drain_inflight_js_saves(wv: Any, on_drained: Callable[[], None], attempts_left: int = 20) -> None:
+    """Attend la fin des requêtes fetch Svelte en vol (decodeIriPaths / updateNotes) avant de poursuivre."""
+    if not _is_webview_alive(wv) or not hasattr(wv, "evalWithCallback"):
+        on_drained()
+        return
+
+    def _on_count(res):
+        in_flight = 0
+        if isinstance(res, dict):
+            in_flight = int(res.get("inFlight", 0) or 0)
+        elif isinstance(res, (int, float)):
+            in_flight = int(res)
+        if in_flight > 0 and attempts_left > 0 and QTimer:
+            QTimer.singleShot(15, lambda: _drain_inflight_js_saves(wv, on_drained, attempts_left - 1))
+        else:
+            on_drained()
+
+    try:
+        wv.evalWithCallback(
+            "(function(){try{return {inFlight: (window._ednInFlightSavePromises ? window._ednInFlightSavePromises.size : 0)};}catch(e){return {inFlight:0};}})();",
+            _on_count,
+        )
+    except Exception:
+        on_drained()
+
+
+def _lock_stale_update_notes_in_web(wv: Any, on_locked: Callable[[], None]) -> None:
+    """Verrouille window._ednBlockUpdateNotes dans Blink avant une écriture SQLite Python."""
+    if not _is_webview_alive(wv) or not hasattr(wv, "evalWithCallback"):
+        on_locked()
+        return
+    js = (
+        "(function(){"
+        "try{"
+        "window._ednBlockUpdateNotes=true;"
+        "if(window._ednPreSaveLockTimer)clearTimeout(window._ednPreSaveLockTimer);"
+        "window._ednPreSaveLockTimer=setTimeout(function(){window._ednBlockUpdateNotes=false;},2500);"
+        "}catch(e){}"
+        "return true;"
+        "})();"
+    )
+    try:
+        wv.evalWithCallback(js, lambda _res: on_locked())
+    except Exception:
+        on_locked()
+
+
 def editor_save_now(editor: Any, callback: Optional[Callable[[], None]] = None, keep_focus: bool = True) -> None:
     """
     Sauvegarde la note courante dans l'éditeur de manière asynchrone et appelle le callback.
-    Supporte 'call_after_note_saved' (Svelte / Anki moderne) et 'saveNow' (Legacy).
-    Gère les cas limites où le webview est détruit ou la page n'est pas encore prête.
+    Supporte 'call_after_note_saved' (Svelte / Anki moderne) et 'saveNow' (Legacy),
+    tout en empêchant un focusout tardif (decodeIriPaths -> updateNotes stale) d'écraser SQLite.
     """
     caller = "edn_editor_compat:editor_save_now"
     nid = getattr(editor, "nid", None) or getattr(getattr(editor, "note", None), "id", "none")
@@ -76,15 +137,14 @@ def editor_save_now(editor: Any, callback: Optional[Callable[[], None]] = None, 
                 callback()
         return
 
-    # Vérification si le webview est détruit ou absent
+    should_lock_after_save = bool(getattr(editor, "_edn_lock_update_after_save", False))
+    try:
+        setattr(editor, "_edn_lock_update_after_save", False)
+    except Exception:
+        pass
+
     wv = getattr(editor, "web", None)
-    is_deleted = False
-    if wv and sip:
-        try:
-            is_deleted = sip.isdeleted(wv)
-        except Exception:
-            is_deleted = True
-    if not wv or is_deleted:
+    if not _is_webview_alive(wv):
         _profiler_log("EDITOR:SAVE_NOW", f"webview missing/deleted (nid={nid}) -> executing callback directly", caller=caller)
         if callback:
             if QTimer:
@@ -93,7 +153,7 @@ def editor_save_now(editor: Any, callback: Optional[Callable[[], None]] = None, 
                 callback()
         return
 
-    def _safe_cb():
+    def _run_callback():
         _profiler_log("EDITOR:SAVE_NOW", f"callback triggering for nid={nid}", caller=caller)
         if callback:
             try:
@@ -102,43 +162,80 @@ def editor_save_now(editor: Any, callback: Optional[Callable[[], None]] = None, 
                 _profiler_log("EDITOR:SAVE_NOW", f"callback error for nid={nid}: {e}", caller=caller)
                 print(f"[edn_editor_compat] callback error: {e}")
 
-    # Préférer call_after_note_saved si présent
-    if hasattr(editor, "call_after_note_saved") and callable(getattr(editor, "call_after_note_saved")):
-        _profiler_log("EDITOR:SAVE_NOW", f"dispatching via editor.call_after_note_saved(keepFocus={keep_focus}, nid={nid})", caller=caller)
-        try:
-            editor.call_after_note_saved(_safe_cb, keep_focus)
-            return
-        except TypeError:
+    def _safe_cb():
+        if should_lock_after_save and _is_webview_alive(wv):
             try:
-                editor.call_after_note_saved(_safe_cb)
+                editor._edn_reloading_until = time.time() + 1.5
+            except Exception:
+                pass
+            _drain_inflight_js_saves(
+                wv,
+                lambda: _lock_stale_update_notes_in_web(wv, _run_callback),
+            )
+            return
+        _run_callback()
+
+    def _dispatch_editor_save():
+        # Préférer call_after_note_saved si présent
+        if hasattr(editor, "call_after_note_saved") and callable(getattr(editor, "call_after_note_saved")):
+            _profiler_log("EDITOR:SAVE_NOW", f"dispatching via editor.call_after_note_saved(keepFocus={keep_focus}, nid={nid})", caller=caller)
+            try:
+                editor.call_after_note_saved(_safe_cb, keep_focus)
                 return
+            except TypeError:
+                try:
+                    editor.call_after_note_saved(_safe_cb)
+                    return
+                except Exception as e:
+                    _profiler_log("EDITOR:SAVE_NOW", f"call_after_note_saved exception: {e}", caller=caller)
             except Exception as e:
                 _profiler_log("EDITOR:SAVE_NOW", f"call_after_note_saved exception: {e}", caller=caller)
-        except Exception as e:
-            _profiler_log("EDITOR:SAVE_NOW", f"call_after_note_saved exception: {e}", caller=caller)
 
-    # Fallback saveNow
-    if hasattr(editor, "saveNow") and callable(getattr(editor, "saveNow")):
-        _profiler_log("EDITOR:SAVE_NOW", f"dispatching via editor.saveNow(keepFocus={keep_focus}, nid={nid})", caller=caller)
-        try:
-            editor.saveNow(_safe_cb, keep_focus)
-            return
-        except TypeError:
+        # Fallback saveNow
+        if hasattr(editor, "saveNow") and callable(getattr(editor, "saveNow")):
+            _profiler_log("EDITOR:SAVE_NOW", f"dispatching via editor.saveNow(keepFocus={keep_focus}, nid={nid})", caller=caller)
             try:
-                editor.saveNow(_safe_cb)
+                editor.saveNow(_safe_cb, keep_focus)
                 return
+            except TypeError:
+                try:
+                    editor.saveNow(_safe_cb)
+                    return
+                except Exception as e:
+                    _profiler_log("EDITOR:SAVE_NOW", f"saveNow exception: {e}", caller=caller)
             except Exception as e:
                 _profiler_log("EDITOR:SAVE_NOW", f"saveNow exception: {e}", caller=caller)
-        except Exception as e:
-            _profiler_log("EDITOR:SAVE_NOW", f"saveNow exception: {e}", caller=caller)
 
-    # Si aucun mécanisme n'est disponible
-    _profiler_log("EDITOR:SAVE_NOW", f"no save mechanism found on editor (nid={nid}) -> singleShot callback", caller=caller)
-    if callback:
-        if QTimer:
-            QTimer.singleShot(0, _safe_cb)
+        # Si aucun mécanisme n'est disponible
+        _profiler_log("EDITOR:SAVE_NOW", f"no save mechanism found on editor (nid={nid}) -> singleShot callback", caller=caller)
+        if callback:
+            if QTimer:
+                QTimer.singleShot(0, _safe_cb)
+            else:
+                _safe_cb()
+
+    def _on_preflight(preflight_res):
+        if isinstance(preflight_res, dict) and int(preflight_res.get("inFlightCount", 0) or 0) > 0:
+            _profiler_log(
+                "EDITOR:SAVE_NOW",
+                f"draining in-flight Svelte save requests (recentTyping={preflight_res.get('recentTyping')}, inFlight={preflight_res.get('inFlightCount')}, sinceFocusout={preflight_res.get('sinceFocusout')})",
+                caller=caller,
+            )
+            _drain_inflight_js_saves(wv, _dispatch_editor_save)
         else:
-            _safe_cb()
+            _dispatch_editor_save()
+
+    if hasattr(wv, "evalWithCallback"):
+        try:
+            wv.evalWithCallback(
+                "(function(){try{if(typeof window._ednPrepareForPythonSave==='function')return window._ednPrepareForPythonSave();return {unsupported:true};}catch(e){return {error:String(e)};}})();",
+                _on_preflight,
+            )
+            return
+        except Exception as e:
+            _profiler_log("EDITOR:SAVE_NOW", f"preflight evalWithCallback error: {e}", caller=caller)
+
+    _dispatch_editor_save()
 
 
 def editor_reload_note(editor: Any, keep_focus: bool = True, note: Any = None, target_fidx: Any = None) -> None:
@@ -262,9 +359,18 @@ def editor_reload_note(editor: Any, keep_focus: bool = True, note: Any = None, t
             _profiler_log("EDITOR:RELOAD", f"JS reload incomplete -> falling back to Python reload: {res!r}", caller=caller)
             _do_python_reload(editor, keep_focus, cur_fld, last_fld, caller)
 
+        try:
+            editor._edn_reloading_until = max(float(getattr(editor, "_edn_reloading_until", 0.0) or 0.0), time.time() + 1.2)
+        except Exception:
+            pass
+
         js_code = f"""(function() {{
             var result = {{ ran: false, setFields: false, error: null }};
             try {{
+                if (window._ednPreSaveLockTimer) {{
+                    clearTimeout(window._ednPreSaveLockTimer);
+                    window._ednPreSaveLockTimer = null;
+                }}
                 window._ednBlockUpdateNotes = true;
                 window._ednForceReload = true;
                 window._ednProgrammaticReloadActive = true;
@@ -276,6 +382,7 @@ def editor_reload_note(editor: Any, keep_focus: bool = True, note: Any = None, t
                 var targetIdx = {target_idx_js};
                 var keepFocus = {keep_focus_js};
                 var isExisting = {is_existing_js};
+                window._ednProgrammaticReloadTargetIdx = (keepFocus && targetIdx >= 0) ? targetIdx : -1;
 
                 // 0. S'assurer qu'aucun <anki-editable> n'est désabonné de son store Svelte avant setFields
                 try {{
@@ -345,6 +452,7 @@ def editor_reload_note(editor: Any, keep_focus: bool = True, note: Any = None, t
                 var guardSafetyTimeout = setTimeout(function() {{
                     window._ednReloadInProgress = false;
                     window._ednProgrammaticReloadActive = false;
+                    window._ednProgrammaticReloadTargetIdx = -1;
                     window._ednForceReload = false;
                     if (!window._ednBlockUpdateNotesLocked) {{
                         window._ednBlockUpdateNotes = false;
@@ -354,13 +462,15 @@ def editor_reload_note(editor: Any, keep_focus: bool = True, note: Any = None, t
                 function _finishGuards() {{
                     window._ednReloadInProgress = false;
                     clearTimeout(guardSafetyTimeout);
+                    // 850ms > 600ms debounce timer bi(Wt, $r) déclenché par setFields dans editor.js
                     setTimeout(function() {{
                         window._ednProgrammaticReloadActive = false;
+                        window._ednProgrammaticReloadTargetIdx = -1;
                         window._ednForceReload = false;
                         if (!window._ednBlockUpdateNotesLocked) {{
                             window._ednBlockUpdateNotes = false;
                         }}
-                    }}, 400);
+                    }}, 850);
                 }}
 
                 if (reloadPromise && typeof reloadPromise.then === 'function') {{
@@ -412,6 +522,7 @@ def editor_reload_note(editor: Any, keep_focus: bool = True, note: Any = None, t
                 result.error = String(e);
                 window._ednReloadInProgress = false;
                 window._ednProgrammaticReloadActive = false;
+                window._ednProgrammaticReloadTargetIdx = -1;
                 window._ednForceReload = false;
                 if (!window._ednBlockUpdateNotesLocked) {{
                     window._ednBlockUpdateNotes = false;

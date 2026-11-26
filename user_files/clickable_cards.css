@@ -137,6 +137,46 @@ body.night-mode kbd.clickable_cards:has(.edn-nid[style*="display: none"]):hover,
   text-decoration-color: #bfdbfe !important;
 }
 
+/* Surlignage transparent bleu lors de la selection clavier/aperçu en mode hyperlien (remplace l'encadrement) */
+kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+kbd.clickable_cards.edn-link-text.edn-selected-badge {
+  color: #1e40af !important;
+  background: rgba(29, 78, 216, 0.16) !important;
+  background-color: rgba(29, 78, 216, 0.16) !important;
+  border: none !important;
+  border-radius: 3px !important;
+  text-decoration-color: #1e40af !important;
+  outline: none !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+.nightMode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+.night_mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+.night-mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+body.nightMode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+body.night_mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+body.night-mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+.nightMode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+.night_mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+.night-mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+body.nightMode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+body.night_mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+body.night-mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+.nightMode kbd.clickable_cards.edn-link-text.edn-selected-badge,
+.night_mode kbd.clickable_cards.edn-link-text.edn-selected-badge,
+.night-mode kbd.clickable_cards.edn-link-text.edn-selected-badge {
+  color: #bfdbfe !important;
+  background: rgba(147, 197, 253, 0.22) !important;
+  background-color: rgba(147, 197, 253, 0.22) !important;
+  border: none !important;
+  border-radius: 3px !important;
+  text-decoration-color: #bfdbfe !important;
+  outline: none !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+
 @media (pointer: coarse), (max-width: 600px) {
   kbd.clickable_cards:has(.edn-nid[style*="display:none"]),
   kbd.clickable_cards:has(.edn-nid[style*="display: none"]),
@@ -145,11 +185,43 @@ body.night-mode kbd.clickable_cards:has(.edn-nid[style*="display: none"]):hover,
     text-underline-offset: 3px !important;
   }
 }
-.mobile kbd.clickable_cards:has(.edn-nid[style*="display:none"]),
-.mobile kbd.clickable_cards:has(.edn-nid[style*="display: none"]),
-.mobile kbd.clickable_cards.edn-link-text {
-  padding: 2px 2px !important;
-  text-underline-offset: 3px !important;
+/* Mode Recto uniquement (absence de #flags et #edn_preview_flags présents uniquement au Verso) et Mode Mobile (.mobile) :
+   Les hyperliens textuels s'affichent comme du texte normal sans style de lien ni interaction */
+.card:not(:has(#flags)):not(:has(#edn_preview_flags)):not(.edn-preview-isolated) kbd.clickable_cards:has(.edn-nid[style*="display:none"]),
+.card:not(:has(#flags)):not(:has(#edn_preview_flags)):not(.edn-preview-isolated) kbd.clickable_cards:has(.edn-nid[style*="display: none"]),
+.card:not(:has(#flags)):not(:has(#edn_preview_flags)):not(.edn-preview-isolated) kbd.clickable_cards.edn-link-text,
+.card:not(:has(#flags)):not(:has(#edn_preview_flags)):not(.edn-preview-isolated) kbd.clickable_cards:has(.edn-nid[style*="display:none"]):hover,
+.card:not(:has(#flags)):not(:has(#edn_preview_flags)):not(.edn-preview-isolated) kbd.clickable_cards:has(.edn-nid[style*="display: none"]):hover,
+.card:not(:has(#flags)):not(:has(#edn_preview_flags)):not(.edn-preview-isolated) kbd.clickable_cards.edn-link-text:hover,
+.mobile .card kbd.clickable_cards:has(.edn-nid[style*="display:none"]),
+.mobile .card kbd.clickable_cards:has(.edn-nid[style*="display: none"]),
+.mobile .card kbd.clickable_cards.edn-link-text,
+.mobile .card kbd.clickable_cards:has(.edn-nid[style*="display:none"]):hover,
+.mobile .card kbd.clickable_cards:has(.edn-nid[style*="display: none"]):hover,
+.mobile .card kbd.clickable_cards.edn-link-text:hover,
+.mobile.card kbd.clickable_cards:has(.edn-nid[style*="display:none"]),
+.mobile.card kbd.clickable_cards:has(.edn-nid[style*="display: none"]),
+.mobile.card kbd.clickable_cards.edn-link-text,
+.mobile.card kbd.clickable_cards:has(.edn-nid[style*="display:none"]):hover,
+.mobile.card kbd.clickable_cards:has(.edn-nid[style*="display: none"]):hover,
+.mobile.card kbd.clickable_cards.edn-link-text:hover {
+  color: inherit !important;
+  font-family: inherit !important;
+  font-weight: inherit !important;
+  font-size: inherit !important;
+  font-style: inherit !important;
+  line-height: inherit !important;
+  letter-spacing: inherit !important;
+  text-decoration: none !important;
+  background: transparent !important;
+  background-color: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  cursor: inherit !important;
+  pointer-events: none !important;
 }
 
 kbd.clickable_cards .edn-nid {

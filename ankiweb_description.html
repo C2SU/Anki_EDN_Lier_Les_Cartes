@@ -33,9 +33,10 @@
 
 <h2>Fonctionnalites Cles</h2>
 <ul>
-  <li><b>Apercu interactif au survol</b> : Affiche une miniature flottante de la note cible lors du passage du curseur sur le lien, sans quitter l'ecran de revision.</li>
-  <li><b>Description contextuelle intelligente</b> : Extrait automatiquement l'intitule de la clause pertinente (champ C2 prioritaire pour les cartes EDN) et formate le texte du lien selon l'orientation clinique (Diagnostic, Signes, Traitement).</li>
+  <li><b>Apercu interactif au survol</b> : Affiche une miniature flottante de la note cible lors du passage du curseur sur le lien (en revision, ou via <code>Alt + survol</code> dans l'editeur), avec navigation en chaine entre cartes liees directement au curseur et retour arriere (<code>Alt + Fleche gauche</code>, <code>Alt + Z</code> ou bouton precedent de la souris).</li>
+  <li><b>Description contextuelle intelligente</b> : Extrait automatiquement l'intitule de la clause pertinente (champ C2 prioritaire pour les cartes EDN) et formate le texte du lien selon l'orientation clinique (Diagnostic, Signes, Traitement). Rappuyer sur <code>Ctrl+Alt+L</code> sur un badge <code>&lt;kbd&gt;</code> deja formate remplace son titre par le recto complet de la carte liee.</li>
   <li><b>Recherche filtree &amp; multi-fenetres</b> : Module de recherche rapide integre et ouverture des cartes liees dans des fenetres navigatrices independantes.</li>
+  <li><b>Hyperlien direct en revision (<code>Ctrl+Alt+L</code>)</b> : Selectionnez un texte pendant la revision — sur la carte principale ou dans un apercu au survol (preview in review) — et appuyez sur <code>Ctrl+Alt+L</code> pour le transformer en hyperlien vers la carte cible choisie, sans ouvrir l'editeur.</li>
   <li><b>Action Learn Now integree</b> : Clic droit sur une miniature de lien pour declencher l'apprentissage immediat de la carte associee sans perturber la file d'attente courante.</li>
   <li><b>Personnalisation visuelle EDN</b> : Reglage des barres verticales de rang (Rang A, Rang B, Rang C) et encadrements discrets par drapeau.</li>
   <li><b>Ajout d'etiquette a la volee (<code>T</code>)</b> : Boite modale instantanee en cours d'etude avec suggestions intelligentes predictives issues de votre collection de tags (selon l'item EDN, les sous-specialites et mots-cles du texte).</li>
@@ -53,7 +54,17 @@
   <tr>
     <td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><code>Ctrl + Alt + L</code></td>
     <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Editeur de note</td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Ouvrir la fenetre de recherche et insertion de lien</td>
+    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Ouvrir la fenetre de recherche et insertion de lien (ou importer le recto complet sur un badge existant)</td>
+  </tr>
+  <tr>
+    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><code>Ctrl + Alt + L</code></td>
+    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Revision (ou apercu en revision)</td>
+    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Ouvrir la fenetre de recherche en mode hyperlien sur le texte selectionne sur la carte ou dans la miniature d'apercu</td>
+  </tr>
+  <tr>
+    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><code>Alt + survol</code></td>
+    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Editeur de note</td>
+    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Afficher l'apercu flottant d'un lien puis naviguer au curseur entre les cartes liees (<code>Alt + Z</code> / <code>Alt + Fleche gauche</code> pour revenir, clic pour ouvrir)</td>
   </tr>
   <tr>
     <td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><code>Ctrl + Alt + C</code></td>

@@ -1511,10 +1511,13 @@ def _show_card_preview_popup(nid_str, parent_widget=None, is_nested=False, y_off
                 activeIdx = idx;
                 var activeBadge = badges[activeIdx];
                 activeBadge.classList.add('edn-selected-badge');
-                activeBadge.style.outline = '2px solid #3b82f6';
-                activeBadge.style.outlineOffset = '1px';
-                activeBadge.style.boxShadow = '0 0 8px rgba(59, 130, 246, 0.5)';
-                activeBadge.style.transform = 'scale(1.05)';
+                var isLinkText = activeBadge.classList.contains('edn-link-text') || !!activeBadge.querySelector('.edn-nid[style*="display:none"], .edn-nid[style*="display: none"]');
+                if (!isLinkText) {
+                    activeBadge.style.outline = '2px solid #3b82f6';
+                    activeBadge.style.outlineOffset = '1px';
+                    activeBadge.style.boxShadow = '0 0 8px rgba(59, 130, 246, 0.5)';
+                    activeBadge.style.transform = 'scale(1.05)';
+                }
                 activeBadge.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
                 activeBadge.focus();
             }
@@ -1564,10 +1567,13 @@ def _show_card_preview_popup(nid_str, parent_widget=None, is_nested=False, y_off
                             });
                             activeIdx = idx;
                             b.classList.add('edn-selected-badge');
-                            b.style.outline = '2px solid #3b82f6';
-                            b.style.outlineOffset = '1px';
-                            b.style.boxShadow = '0 0 8px rgba(59, 130, 246, 0.5)';
-                            b.style.transform = 'scale(1.05)';
+                            var isLinkText = b.classList.contains('edn-link-text') || !!b.querySelector('.edn-nid[style*="display:none"], .edn-nid[style*="display: none"]');
+                            if (!isLinkText) {
+                                b.style.outline = '2px solid #3b82f6';
+                                b.style.outlineOffset = '1px';
+                                b.style.boxShadow = '0 0 8px rgba(59, 130, 246, 0.5)';
+                                b.style.transform = 'scale(1.05)';
+                            }
                         }
                         if (hoverTimer) clearTimeout(hoverTimer);
                         hoverTimer = setTimeout(function() {
@@ -2134,7 +2140,7 @@ def _show_card_preview_popup(nid_str, parent_widget=None, is_nested=False, y_off
             + scoped_css
             + night_script
             + _shortcuts_script
-            + f'<div class="card" data-nid="{nid_str}">'
+            + f'<div class="card edn-preview-isolated" data-nid="{nid_str}">'
             + isolated
             + '</div>'
             + nav_script

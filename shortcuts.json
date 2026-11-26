@@ -5,7 +5,7 @@
   "shortcuts": [
     {
       "id": "linked_cards.search",
-      "label": "Ouvrir le gestionnaire de cartes liees",
+      "label": "Ouvrir le gestionnaire de cartes liees (ou creer un hyperlien en revision)",
       "scope": "main",
       "default": "Ctrl+Alt+L",
       "fallbacks": [

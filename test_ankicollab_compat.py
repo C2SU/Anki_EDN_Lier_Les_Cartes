@@ -295,3 +295,294 @@ def test_link_inserter_with_text_removes_selected_word_before_marker(monkeypatch
     assert res3.count("hypertension") == 1  # only inside the <kbd>
 
 
+def test_replace_existing_badge_title_in_html_variants():
+    nid = "1586885623516"
+    badge = f'<kbd class="clickable_cards" contenteditable="false" tabindex="0" data-nid="{nid}"><span class="edn-nid">{nid}</span></kbd>'
+    other_badge = '<kbd class="clickable_cards" contenteditable="false" tabindex="0" data-nid="1111111111111"><span class="edn-nid">1111111111111</span></kbd>'
+    full_title = "Causes d'hypercholestérolémie pure isolée primitive"
+    full_title_escaped = "Causes d&#39;hypercholestérolémie pure isolée primitive"
+    new_link = lc.make_card_link(nid, full_title) + "&nbsp;"
+
+    # 1. Standard <span class="edn-desc"> short title + marker + trailing line
+    src1 = (
+        f'<span class="edn-desc">Causes</span>&nbsp;—&nbsp;{badge}'
+        f'<span id="edn-cursor-marker">:::EDN_MARKER:::</span>&nbsp;<br>'
+        f'<span class="edn-desc">Autre</span>&nbsp;—&nbsp;{other_badge}'
+    )
+    out1, replaced1 = lc.replace_existing_badge_title_in_html(src1, nid, new_link)
+    assert replaced1 is True
+    assert f'<span class="edn-desc">{full_title_escaped}</span>' in out1
+    assert '<span class="edn-desc">Causes</span>' not in out1
+    assert '<span class="edn-desc">Autre</span>' in out1
+    assert out1.count("<kbd") == 2
+    assert ":::EDN_MARKER:::" not in out1
+
+    # 2. Plain-text manual title with triple-hyphen dash on second line
+    src2 = f'<span class="edn-desc">Autre</span>&nbsp;—&nbsp;{other_badge}<br>Titre court --- {badge}'
+    out2, replaced2 = lc.replace_existing_badge_title_in_html(src2, nid, new_link)
+    assert replaced2 is True
+    assert out2.startswith(f'<span class="edn-desc">Autre</span>&nbsp;—&nbsp;{other_badge}<br>')
+    assert f'<span class="edn-desc">{full_title_escaped}</span>&nbsp;—&nbsp;{badge}' in out2
+    assert "Titre court" not in out2
+
+    # 3. Naked badge without any preceding title
+    src3 = f"Intro<br>{badge}"
+    out3, replaced3 = lc.replace_existing_badge_title_in_html(src3, nid, new_link)
+    assert replaced3 is True
+    assert out3 == f"Intro<br>{new_link}"
+    assert out3.count("<kbd") == 1
+
+
+def test_create_link_for_nid_replaces_existing_badge_with_full_recto(monkeypatch):
+    src_nid = 1700000000001
+    tgt_nid = 1586885623516
+    tgt_nid_str = str(tgt_nid)
+    full_recto = "Quelles sont les causes d'hypercholestérolémie pure isolée primitive ?"
+    full_recto_escaped = "Quelles sont les causes d&#39;hypercholestérolémie pure isolée primitive ?"
+
+    class DummyNote:
+        def __init__(self, note_id, fields):
+            self.id = note_id
+            self.fields = list(fields)
+
+        def note_type(self):
+            return {"name": "Basique", "type": 0, "flds": [{"name": "Recto"}, {"name": "Infos"}, {"name": "Cartes liées"}]}
+
+    badge = f'<kbd class="clickable_cards" contenteditable="false" tabindex="0" data-nid="{tgt_nid_str}"><span class="edn-nid">{tgt_nid_str}</span></kbd>'
+    source_note = DummyNote(
+        src_nid,
+        [
+            "Hypercholestérolémie pure",
+            f'<span class="edn-desc">Causes</span>&nbsp;—&nbsp;{badge}',
+            "",
+        ],
+    )
+    target_note = DummyNote(tgt_nid, [full_recto, "Réponse détaillée", ""])
+
+    mock_col = MagicMock()
+    mock_col.get_note.side_effect = lambda nid_arg: target_note if int(nid_arg) == tgt_nid else source_note
+    monkeypatch.setattr(lc.mw, "col", mock_col, raising=False)
+    monkeypatch.setattr(lc, "editor_save_now", lambda editor, cb, keep_focus=True: cb())
+    monkeypatch.setattr(lc, "editor_reload_note", lambda editor, *a, **kw: None)
+    tooltips = []
+    monkeypatch.setattr(lc, "tooltip", lambda msg, *a, **kw: tooltips.append(msg))
+    mirror_calls = []
+    monkeypatch.setattr(lc._proposal_queue, "add", lambda fn: mirror_calls.append(fn))
+
+    editor = MagicMock()
+    editor.note = source_note
+    editor.currentField = None
+    editor.last_field_index = None
+    editor.web = MagicMock()
+
+    # Even if cursor focus wasn't reported (target_fidx=None), replace_existing_title locates field 1
+    lc.create_link_for_nid(
+        editor,
+        tgt_nid_str,
+        with_recto=True,
+        force_full_recto=True,
+        replace_existing_title=True,
+        target_fidx=None,
+    )
+
+    updated = source_note.fields[1]
+    assert f'<span class="edn-desc">{full_recto_escaped}</span>' in updated
+    assert '<span class="edn-desc">Causes</span>' not in updated
+    assert updated.count("<kbd") == 1
+    assert source_note.fields[2] == ""
+    assert mirror_calls == []
+    assert any("Titre mis à jour" in t for t in tooltips)
+
+
+def test_mirror_dialog_ctrl_enter_accepts(monkeypatch):
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtGui import QKeyEvent
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+
+    class DummyNote:
+        def __init__(self, note_id, fields):
+            self.id = note_id
+            self.fields = list(fields)
+
+        def note_type(self):
+            return {"name": "Basique", "type": 0, "flds": [{"name": "Recto"}, {"name": "Cartes liées"}]}
+
+    monkeypatch.setattr(lc, "_is_night_mode", lambda: False)
+    src_note = DummyNote(1700000000010, ["Source recto", ""])
+    tgt_note = DummyNote(1700000000011, ["Spectre utile du cotrimoxazole", ""])
+
+    dialog = lc.MirrorSelectionDialog(None, [("1700000000011", tgt_note, 1)], source_note=src_note)
+    accepted_calls = []
+    monkeypatch.setattr(dialog, "accept", lambda: accepted_calls.append(True))
+
+    # 1. Main Enter (Key_Return) + Ctrl
+    ev_ret = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    dialog.keyPressEvent(ev_ret)
+    assert len(accepted_calls) == 1
+
+    # 2. Numpad Enter (Key_Enter) + Ctrl
+    ev_ent = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier)
+    dialog.keyPressEvent(ev_ent)
+    assert len(accepted_calls) == 2
+
+    # 3. Plain Enter without Ctrl must NOT trigger accept
+    ev_plain = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
+    dialog.keyPressEvent(ev_plain)
+    assert len(accepted_calls) == 2
+
+    assert len(getattr(dialog, "_ctrl_enter_shortcuts", [])) == 2
+    dialog.close()
+    assert app is not None
+
+
+def test_editor_assistant_preview_popup_has_isolated_class(monkeypatch):
+    card_mock = MagicMock()
+    card_mock.lapses = 0
+    card_mock.reps = 0
+    card_mock.answer.return_value = (
+        '<div class="section"><div class="items cartesLiees">'
+        '<kbd class="clickable_cards" data-nid="1643730292449">'
+        '<span class="edn-nid" style="display:none;font-size:0;line-height:0">1643730292449</span>'
+        'Néphroprotection</kbd></div></div>'
+    )
+    note_mock = MagicMock()
+    note_mock.mod = 123456
+    note_mock.cards.return_value = [card_mock]
+    note_mock.note_type.return_value = {"mod": 1, "css": ""}
+
+    monkeypatch.setattr(ea.mw.col, "get_note", lambda _nid: note_mock)
+    monkeypatch.setattr(ea.mw.addonManager, "addonFromModule", lambda _m: "Anki_EDN_Lier_les_cartes")
+    monkeypatch.setattr(ea, "_ASSISTANT_NOTE_DATA_CACHE", {})
+    monkeypatch.setattr(ea.QTimer, "singleShot", lambda *a, **kw: None)
+    monkeypatch.setattr(ea, "EdnPreviewEventFilter", MagicMock())
+
+    fake_popup = MagicMock()
+    fake_web = MagicMock()
+    fake_popup._edn_web = fake_web
+    monkeypatch.setattr(ea, "_preview_popup", fake_popup)
+    monkeypatch.setattr(ea, "_is_preview_popup_alive", lambda: True)
+    monkeypatch.setattr(ea, "get_active_editor", lambda *a, **kw: None)
+
+    ea._show_card_preview_popup("1642429620453")
+
+    assert fake_web.stdHtml.called
+    html = fake_web.stdHtml.call_args.args[0]
+    assert 'class="card edn-preview-isolated" data-nid="1642429620453"' in html
+
+
+def test_linked_cards_dialog_preview_html_has_isolated_class(monkeypatch):
+    monkeypatch.setattr(lc.mw.addonManager, "addonFromModule", lambda _m: "Anki_EDN_Lier_les_cartes")
+    dummy_dlg = types.SimpleNamespace(_get_cached_preview_css=lambda: "")
+    html = lc.LinkedCardsDialog._build_full_preview_html(
+        dummy_dlg,
+        data={"isolated": "<span>Hyperlien</span>", "model_css": ""},
+        is_night=False,
+    )
+    assert '<div class="card edn-preview-isolated" id="edn_card_container"><span>Hyperlien</span></div>' in html
+
+
+def test_editor_js_hover_supports_nested_cursor_navigation():
+    import re
+
+    editor = MagicMock()
+    editor.web = MagicMock()
+    lc._do_editor_init(editor)
+
+    eval_scripts = [call.args[0] for call in editor.web.eval.call_args_list if call.args]
+    hover_scripts = [s for s in eval_scripts if "_ednEditorHoverInit" in s]
+    assert len(hover_scripts) == 1
+    js_hover = hover_scripts[0]
+
+    for token in (
+        "_triggerEdnNestedPreview",
+        "_isNodeInPreviewBox",
+        "_navigateEdnPreviewBack",
+        "window._ednPreviewUpdating",
+        "window._ednEdPreviewHistory",
+        "anchor.isConnected",
+        "stopImmediatePropagation()",
+    ):
+        assert token in js_hover, f"Missing {token} in js_hover"
+
+    # Verify balanced braces/parens/brackets outside string/template/regex/comment tokens
+    stack = []
+    pairs = {"{": "}", "(": ")", "[": "]"}
+    closing = {v: k for k, v in pairs.items()}
+    regex_prefixes = set("(,=:[!&|?{};~+-*%^<>")
+    regex_kw = {"return", "typeof", "void", "delete", "in", "instanceof", "new", "case", "else", "throw"}
+    i = 0
+    n = len(js_hover)
+    state = "code"
+    in_char_class = False
+    last_non_ws_idx = -1
+    while i < n:
+        ch = js_hover[i]
+        nxt = js_hover[i + 1] if i + 1 < n else ""
+        if state == "code":
+            if ch == "/" and nxt == "/":
+                state = "line_comment"
+                i += 2
+                continue
+            if ch == "/" and nxt == "*":
+                state = "block_comment"
+                i += 2
+                continue
+            if ch == "/":
+                prev_ch = js_hover[last_non_ws_idx] if last_non_ws_idx >= 0 else ""
+                is_regex = last_non_ws_idx < 0 or prev_ch in regex_prefixes
+                if not is_regex and prev_ch.isalnum():
+                    m_kw = re.search(r"([A-Za-z_$][\w$]*)$", js_hover[: last_non_ws_idx + 1])
+                    if m_kw and m_kw.group(1) in regex_kw:
+                        is_regex = True
+                if is_regex:
+                    state = "regex"
+                    in_char_class = False
+                    i += 1
+                    continue
+            if ch in ("'", '"', "`"):
+                state = ch
+                i += 1
+                continue
+            if ch in pairs:
+                stack.append(ch)
+            elif ch in closing:
+                assert stack and stack[-1] == closing[ch], f"Unmatched {ch} at index {i}"
+                stack.pop()
+            if not ch.isspace():
+                last_non_ws_idx = i
+        elif state == "line_comment":
+            if ch == "\n":
+                state = "code"
+        elif state == "block_comment":
+            if ch == "*" and nxt == "/":
+                state = "code"
+                i += 2
+                continue
+        elif state == "regex":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "[":
+                in_char_class = True
+            elif ch == "]":
+                in_char_class = False
+            elif ch == "/" and not in_char_class:
+                state = "code"
+                last_non_ws_idx = i
+        else:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == state:
+                state = "code"
+                last_non_ws_idx = i
+        i += 1
+    assert state == "code", f"Unterminated token state {state}"
+    assert not stack, f"Unclosed delimiters in js_hover: {stack}"
+
+
+
+
+

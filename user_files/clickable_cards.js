@@ -141,6 +141,46 @@
               text-decoration-color: #bfdbfe !important;
             }
 
+            /* Surlignage transparent bleu lors de la selection clavier/aperçu en mode hyperlien (remplace l'encadrement) */
+            kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+            kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+            kbd.clickable_cards.edn-link-text.edn-selected-badge {
+              color: #1e40af !important;
+              background: rgba(29, 78, 216, 0.16) !important;
+              background-color: rgba(29, 78, 216, 0.16) !important;
+              border: none !important;
+              border-radius: 3px !important;
+              text-decoration-color: #1e40af !important;
+              outline: none !important;
+              box-shadow: none !important;
+              transform: none !important;
+            }
+            .nightMode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+            .night_mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+            .night-mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+            body.nightMode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+            body.night_mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+            body.night-mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display:none"]),
+            .nightMode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+            .night_mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+            .night-mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+            body.nightMode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+            body.night_mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+            body.night-mode kbd.clickable_cards.edn-selected-badge:has(.edn-nid[style*="display: none"]),
+            .nightMode kbd.clickable_cards.edn-link-text.edn-selected-badge,
+            .night_mode kbd.clickable_cards.edn-link-text.edn-selected-badge,
+            .night-mode kbd.clickable_cards.edn-link-text.edn-selected-badge {
+              color: #bfdbfe !important;
+              background: rgba(147, 197, 253, 0.22) !important;
+              background-color: rgba(147, 197, 253, 0.22) !important;
+              border: none !important;
+              border-radius: 3px !important;
+              text-decoration-color: #bfdbfe !important;
+              outline: none !important;
+              box-shadow: none !important;
+              transform: none !important;
+            }
+
             @media (pointer: coarse), (max-width: 600px) {
               kbd.clickable_cards:has(.edn-nid[style*="display:none"]),
               kbd.clickable_cards:has(.edn-nid[style*="display: none"]),

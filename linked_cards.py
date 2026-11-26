@@ -27,6 +27,12 @@ except Exception:
     better_search_on_text_change = None
 
 from .edn_editor_compat import get_editor_note, editor_save_now, editor_reload_note
+from .reviewer_hyperlink import (
+    extract_reviewer_selection_js,
+    find_text_span_in_note_fields,
+    format_reviewer_hyperlink_error,
+    replace_text_with_hyperlink_in_fields,
+)
 
 # Global reference
 _current_editor = None
@@ -241,6 +247,35 @@ class MirrorTargetRowWidget(QWidget):
                     self.field_btn.setText(f"[{name}]")
                     break
 
+def _bind_ctrl_enter_accept(dialog: QDialog, yes_btn: Optional[QPushButton] = None) -> None:
+    """Permet de valider immédiatement le dialogue via Ctrl+Entrée même depuis un QLineEdit."""
+    if yes_btn is not None:
+        yes_btn.setToolTip("Valider (Ctrl+Entrée)")
+    shortcuts = []
+    win_ctx = getattr(Qt.ShortcutContext, "WindowShortcut", None) or getattr(Qt, "WindowShortcut", None)
+    for seq in ("Ctrl+Return", "Ctrl+Enter"):
+        try:
+            sc = QShortcut(QKeySequence(seq), dialog)
+            if win_ctx is not None:
+                sc.setContext(win_ctx)
+            sc.activated.connect(dialog.accept)
+            shortcuts.append(sc)
+        except Exception:
+            pass
+    dialog._ctrl_enter_shortcuts = shortcuts
+
+
+def _is_ctrl_enter_event(event) -> bool:
+    """Retourne True si l'événement clavier correspond à Ctrl+Entrée (clavier principal ou pavé numérique)."""
+    ctrl_mod = getattr(Qt.KeyboardModifier, "ControlModifier", None) or getattr(Qt, "ControlModifier", 0)
+    key_ret = getattr(Qt.Key, "Key_Return", None) or getattr(Qt, "Key_Return", 0)
+    key_ent = getattr(Qt.Key, "Key_Enter", None) or getattr(Qt, "Key_Enter", 0)
+    try:
+        return bool(event.modifiers() & ctrl_mod) and event.key() in (key_ret, key_ent)
+    except Exception:
+        return False
+
+
 class MirrorSelectionDialog(QDialog):
     def __init__(self, parent, targets, source_note=None):
         super().__init__(parent)
@@ -336,9 +371,17 @@ class MirrorSelectionDialog(QDialog):
             no_btn.clicked.connect(self.reject)
             
         layout.addWidget(self.button_box)
+        _bind_ctrl_enter_accept(self, yes_btn)
         
         # Adjust dialog size dynamically to fit contents
         self.adjustSize()
+
+    def keyPressEvent(self, event):
+        if _is_ctrl_enter_event(event):
+            event.accept()
+            self.accept()
+            return
+        super().keyPressEvent(event)
         
     def select_all(self):
         for row_widget in self.checkbox_rows:
@@ -455,9 +498,17 @@ class InterLinkSelectionDialog(QDialog):
             no_btn.clicked.connect(self.reject)
             
         layout.addWidget(self.button_box)
+        _bind_ctrl_enter_accept(self, yes_btn)
         
         # Adjust dialog size dynamically to fit contents
         self.adjustSize()
+
+    def keyPressEvent(self, event):
+        if _is_ctrl_enter_event(event):
+            event.accept()
+            self.accept()
+            return
+        super().keyPressEvent(event)
         
     def select_all(self):
         for cb, _ in self.checkboxes:
@@ -540,6 +591,102 @@ def update_link_description_in_note(note, target_nid_str, new_desc):
                 note.fields[i] = new_content
                 modified = True
     return modified
+
+
+def replace_existing_badge_title_in_html(cur_val: str, single_nid_str: str, new_link_html: str):
+    """Remplace le titre précédant un badge <kbd> existant pour single_nid_str par new_link_html.
+
+    Gère les trois formats rencontrés :
+    1) <span class="edn-desc">...</span> — <kbd ...>nid</kbd>
+    2) Titre en texte brut (avec tiret —, –, -, ---) — <kbd ...>nid</kbd> sur sa ligne
+    3) Badge nu <kbd ...>nid</kbd> sans titre préalable.
+    Retourne (html_mis_a_jour, was_replaced).
+    """
+    if not cur_val or not single_nid_str:
+        return cur_val, False
+
+    clean_val = re.sub(
+        r'<span\s+[^>]*id=["\']edn-cursor-marker["\'][^>]*>.*?</span>|:::EDN_MARKER:::',
+        '',
+        cur_val,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    clean_val = _move_br_outside_edn_desc(clean_val)
+
+    badge_pat = _kbd_badge_full_pattern(single_nid_str)
+    if not re.search(badge_pat, clean_val, flags=re.IGNORECASE | re.DOTALL):
+        return clean_val, False
+
+    dash_pat = (
+        r'(?:\s|&nbsp;|&#160;|\xa0|\u200b)*'
+        r'(?:—|\u2014|–|\u2013|-{1,4}|&mdash;|&ndash;|&#8212;|&#8211;)'
+        r'(?:\s|&nbsp;|&#160;|\xa0|\u200b)*'
+    )
+    trail_pat = r'(?:[ \t\xa0]|&nbsp;|&#160;)*' if new_link_html.endswith('&nbsp;') else r''
+
+    # 1. Lien formaté standard avec <span class="edn-desc">...</span> — <kbd>nid</kbd>
+    pat_span = (
+        r'<span\s+[^>]*class=["\'][^"\']*\bedn-desc\b[^"\']*["\'][^>]*>[\s\S]*?</span>'
+        + dash_pat
+        + badge_pat
+        + trail_pat
+    )
+    if re.search(pat_span, clean_val, flags=re.IGNORECASE | re.DOTALL):
+        updated = re.sub(
+            pat_span,
+            lambda _m: new_link_html,
+            clean_val,
+            count=1,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        return updated, True
+
+    # 2. Titre manuel en texte brut en début de ligne / bloc avant le tiret + <kbd>nid</kbd>
+    pat_line_text = (
+        r'((?:^|<br\s*/?>|<div\b[^>]*>|<p\b[^>]*>|<li\b[^>]*>)(?:\s|&nbsp;|&#160;|\xa0)*)'
+        r'[^<>\r\n]+?'
+        + dash_pat
+        + badge_pat
+        + trail_pat
+    )
+    if re.search(pat_line_text, clean_val, flags=re.IGNORECASE | re.DOTALL):
+        updated = re.sub(
+            pat_line_text,
+            lambda m: m.group(1) + new_link_html,
+            clean_val,
+            count=1,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        return updated, True
+
+    # 2b. Titre manuel placé après un autre </kbd> sur la même ligne
+    pat_after_kbd = (
+        r'(</kbd>(?:\s|&nbsp;|&#160;|\xa0|[;,|/])*)'
+        r'[^<>\r\n]+?'
+        + dash_pat
+        + badge_pat
+        + trail_pat
+    )
+    if re.search(pat_after_kbd, clean_val, flags=re.IGNORECASE | re.DOTALL):
+        updated = re.sub(
+            pat_after_kbd,
+            lambda m: m.group(1) + new_link_html,
+            clean_val,
+            count=1,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        return updated, True
+
+    # 3. Badge nu sans titre préalable
+    pat_naked = r'(?:&nbsp;|&#160;|\xa0|[ \t])*' + badge_pat + trail_pat
+    updated = re.sub(
+        pat_naked,
+        lambda _m: new_link_html,
+        clean_val,
+        count=1,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return updated, True
 
 def _is_note_linked_in_target(source_note, target_note) -> bool:
     """Vérifie si la carte source (note A) est déjà liée dans la carte cible (note B).
@@ -984,6 +1131,9 @@ add_to_card_script = None  # will be built dynamically
 
 _add_to_card_script_body = r"""
 <script type="text/javascript">
+function _ednIsRectoMode() {
+    return !!document.querySelector('.card') && !document.getElementById('flags');
+}
 // -- Nettoyage au changement de carte --
 (function() {
     if (document.body) {
@@ -1018,6 +1168,7 @@ _add_to_card_script_body = r"""
     if (!window._ednDelegatedClickInit) {
         window._ednDelegatedClickInit = true;
         document.addEventListener('click', function(e) {
+            if (typeof _ednIsRectoMode === 'function' && _ednIsRectoMode()) return;
             if (window._ednTouchRecently) return;
             if (e._ednCardsCtHandled) return;
             var t = e.target && e.target.closest ? e.target.closest('.clickable_cards') : null;
@@ -1117,6 +1268,7 @@ _add_to_card_script_body = r"""
 window._ednLastClickTime = 0;
 window._ednLastClickNid = null;
 function cards_ct_click(nid) {
+    if (typeof _ednIsRectoMode === 'function' && _ednIsRectoMode()) return;
     if (window._ednTouchRecently) return;
     var cleanNid = String(nid || '').trim().replace(/[^0-9]/g, '');
     if (!cleanNid || cleanNid.length < 9) return;
@@ -1193,7 +1345,9 @@ function _capitalizePreview(root) {
                         while (current && current !== item) {
                             var sib = current.previousSibling;
                             while (sib) {
-                                precedingText = (sib.textContent || '') + precedingText;
+                                if (!(sib.nodeType === 1 && sib.tagName === 'SPAN' && sib.classList && sib.classList.contains('edn-nid'))) {
+                                    precedingText = (sib.textContent || '') + precedingText;
+                                }
                                 sib = sib.previousSibling;
                             }
                             current = current.parentNode;
@@ -1210,6 +1364,7 @@ function _capitalizePreview(root) {
                     }
                 } else if (node.nodeType === Node.ELEMENT_NODE) {
                     if (node.tagName === 'SCRIPT' || node.tagName === 'STYLE' || node.tagName === 'A' || node.tagName === 'SUP' || node.tagName === 'ANKI-MATHJAX' || node.tagName === 'MJX-CONTAINER' || node.tagName === 'MATH') return false;
+                    if (node.tagName === 'SPAN' && node.classList && node.classList.contains('edn-nid')) return false;
                     if (node.classList && node.classList.contains('cloze')) {
                         if (!foundLetter) {
                             for (var ci = 0; ci < node.childNodes.length; ci++) {
@@ -1395,6 +1550,7 @@ if (!window._ednListenersAttached) {
     window._ednListenersAttached = true;
 
     function _findCardBadge(e) {
+        if (typeof _ednIsRectoMode === 'function' && _ednIsRectoMode()) return null;
         if (e.composedPath) {
             var path = e.composedPath();
             for (var i = 0; i < path.length; i++) {
@@ -1412,6 +1568,28 @@ if (!window._ednListenersAttached) {
     window._ednPositionLocked = false;
     window._ednContextMenuActive = false;
 
+    // Détecte si le badge est en mode hyperlien textuel (NID masqué ou classe edn-link-text)
+    function _ednIsHyperlinkBadge(el) {
+        if (!el) return false;
+        if (el.classList && el.classList.contains('edn-link-text')) return true;
+        var nidEl = el.querySelector && el.querySelector('.edn-nid');
+        if (nidEl) {
+            var st = (nidEl.getAttribute('style') || '').replace(/\s+/g, '').toLowerCase();
+            if (st.indexOf('display:none') !== -1) return true;
+        }
+        return false;
+    }
+    function _ednApplyBadgeSelectionStyle(el, outlineColor) {
+        if (!el) return;
+        el.classList.add('edn-selected-badge');
+        if (_ednIsHyperlinkBadge(el)) {
+            el.style.outline = "";
+            el.style.outlineOffset = "";
+        } else {
+            el.style.outline = "2px solid " + outlineColor;
+            el.style.outlineOffset = "2px";
+        }
+    }
     // Forcer tabindex sur tous les badges
     function _ednSetupBadges() {
         document.querySelectorAll('.clickable_cards').forEach(function(el) {
@@ -1482,6 +1660,7 @@ if (!window._ednListenersAttached) {
         
         // P : cycle à travers les badges de la carte mère et afficher preview
         if (k === kbdPreview.toLowerCase() || k === 'p') {
+            if (typeof _ednIsRectoMode === 'function' && _ednIsRectoMode()) return;
             e.preventDefault();
             e.stopImmediatePropagation();
             var parentCards = Array.from(document.querySelectorAll('.clickable_cards')).filter(function(c) {
@@ -1491,9 +1670,7 @@ if (!window._ednListenersAttached) {
                 window._ednPreviewIndex = (window._ednPreviewIndex + 1) % parentCards.length;
                 var targetBadge = parentCards[window._ednPreviewIndex];
                 _ednClearAllSelections();
-                targetBadge.classList.add('edn-selected-badge');
-                targetBadge.style.outline = "2px solid #ff4444"; // ROUGE
-                targetBadge.style.outlineOffset = "2px";
+                _ednApplyBadgeSelectionStyle(targetBadge, "#ff4444"); // ROUGE (ou surlignage bleu en mode hyperlien)
                 window._edn_hover_target = targetBadge;
                 window._edn_parent_badge = targetBadge;
                 window._ednPreviewHistory = [];
@@ -1529,9 +1706,7 @@ if (!window._ednListenersAttached) {
                 }
                 if (targetCards[next]) {
                     _ednClearPreviewSelections();
-                    targetCards[next].classList.add('edn-selected-badge');
-                    targetCards[next].style.outline = "2px solid #007acc"; // BLEU
-                    targetCards[next].style.outlineOffset = "2px";
+                    _ednApplyBadgeSelectionStyle(targetCards[next], "#007acc"); // BLEU (ou surlignage bleu en mode hyperlien)
                 }
             }
             return;
@@ -1613,6 +1788,7 @@ if (!window._ednListenersAttached) {
         }
         
         if (e.key === 'Enter') {
+            if (typeof _ednIsRectoMode === 'function' && _ednIsRectoMode()) return;
             var activeEnt = document.activeElement;
             if (activeEnt && activeEnt.classList.contains('clickable_cards')) {
                 e.preventDefault();
@@ -1622,6 +1798,7 @@ if (!window._ednListenersAttached) {
             }
         }
         if (e.key === 'Tab') {
+            if (typeof _ednIsRectoMode === 'function' && _ednIsRectoMode()) return;
             var allCards3 = Array.from(document.querySelectorAll('.clickable_cards'));
             if (!allCards3.length) return;
             e.preventDefault();
@@ -2432,9 +2609,7 @@ if (!window._ednListenersAttached) {
                     b.style.outline = '';
                     b.style.outlineOffset = '';
                 });
-                previewBadges[0].classList.add('edn-selected-badge');
-                previewBadges[0].style.outline = '2px solid #007acc';
-                previewBadges[0].style.outlineOffset = '2px';
+                _ednApplyBadgeSelectionStyle(previewBadges[0], '#007acc');
             }
         });
     };
@@ -3833,6 +4008,79 @@ def handle_editor_button(editor):
                 }
                 return res;
             }
+            function _getDeepActiveElement() {
+                var act = document.activeElement;
+                while (act && act.shadowRoot && act.shadowRoot.activeElement) {
+                    act = act.shadowRoot.activeElement;
+                }
+                return act;
+            }
+            function _extractBadgeNid(badge) {
+                if (!badge || badge.nodeType !== 1 || !badge.classList || !badge.classList.contains('clickable_cards')) return '';
+                var dn = badge.getAttribute('data-nid');
+                if (dn && /^\d{10,}$/.test(dn.trim())) return dn.trim();
+                var sp = badge.querySelector ? badge.querySelector('.edn-nid') : null;
+                if (sp) {
+                    var spt = (sp.textContent || '').trim();
+                    if (/^\d{10,}$/.test(spt)) return spt;
+                }
+                var m = (badge.textContent || '').match(/\b(\d{10,})\b/);
+                return m ? m[1] : '';
+            }
+            function _closestBadge(node) {
+                var cur = node;
+                while (cur) {
+                    if (cur.nodeType === 1 && cur.classList && cur.classList.contains('clickable_cards')) return cur;
+                    cur = cur.parentNode;
+                }
+                return null;
+            }
+            function _isIgnorableWsText(node) {
+                return node && node.nodeType === 3 && /^[\s\u00a0\u200b\ufeff]*$/.test(node.textContent || '');
+            }
+            function _adjacentSiblingBadge(startNode, backward) {
+                var cur = startNode;
+                while (cur) {
+                    if (cur.nodeType === 1) {
+                        if (cur.classList && cur.classList.contains('clickable_cards')) return cur;
+                        var q = cur.querySelector ? cur.querySelector('.clickable_cards') : null;
+                        if (q && _isIgnorableWsText({ nodeType: 3, textContent: cur.textContent })) return q;
+                        break;
+                    }
+                    if (!_isIgnorableWsText(cur)) break;
+                    cur = backward ? cur.previousSibling : cur.nextSibling;
+                }
+                return null;
+            }
+            function _findBadgeAtCaret(node, offset) {
+                if (!node) return null;
+                var inside = _closestBadge(node);
+                if (inside) return inside;
+                if (node.nodeType === 3) {
+                    var txt = node.textContent || '';
+                    var before = txt.slice(0, offset);
+                    var after = txt.slice(offset);
+                    if (/^[\s\u00a0\u200b\ufeff]*$/.test(before)) {
+                        var bPrev = _adjacentSiblingBadge(node.previousSibling, true);
+                        if (bPrev) return bPrev;
+                    }
+                    if (/^[\s\u00a0\u200b\ufeff]*$/.test(after)) {
+                        var bNext = _adjacentSiblingBadge(node.nextSibling, false);
+                        if (bNext) return bNext;
+                    }
+                } else if (node.nodeType === 1) {
+                    var children = node.childNodes || [];
+                    if (offset > 0) {
+                        var bLeft = _adjacentSiblingBadge(children[offset - 1], true);
+                        if (bLeft) return bLeft;
+                    }
+                    if (offset < children.length) {
+                        var bRight = _adjacentSiblingBadge(children[offset], false);
+                        if (bRight) return bRight;
+                    }
+                }
+                return null;
+            }
 
             // Nettoyer tout ancien marker
             _queryAll('[id="edn-cursor-marker"]').forEach(function(m) {
@@ -3842,7 +4090,10 @@ def handle_editor_button(editor):
             window._ednSavedRange = null;
             let textValue = '';
             let isFullField = false;
+            let isExistingBadge = false;
+            let detectedBadge = null;
             let active = document.activeElement;
+            let deepActive = _getDeepActiveElement();
             let sel = (typeof window._ednGetEditorSelection === 'function')
                 ? window._ednGetEditorSelection()
                 : null;
@@ -3865,15 +4116,8 @@ def handle_editor_button(editor):
                 if (!sel) sel = window.getSelection();
             }
 
-            // Sauvegarder l'index du champ actif pour restauration
-            var curFieldIdx = (typeof window._ednResolveActiveFieldIndex === 'function')
-                ? window._ednResolveActiveFieldIndex()
-                : -1;
-            if (curFieldIdx >= 0) {
-                window._ednSavedFieldIndex = curFieldIdx;
-                window._ednLastActiveField = curFieldIdx;
-            } else if (typeof window._ednLastActiveField === 'number' && window._ednLastActiveField >= 0) {
-                window._ednSavedFieldIndex = window._ednLastActiveField;
+            if (deepActive) {
+                detectedBadge = _closestBadge(deepActive);
             }
 
             function _insertMarkerAtCursor(selection) {
@@ -3901,9 +4145,55 @@ def handle_editor_button(editor):
             }
 
             if (sel && sel.rangeCount > 0) {
-                window._ednSavedRange = sel.getRangeAt(0).cloneRange();
+                let r0 = sel.getRangeAt(0);
+                window._ednSavedRange = r0.cloneRange();
                 textValue = sel.toString();
+
+                if (!detectedBadge) {
+                    if (!r0.collapsed) {
+                        detectedBadge = _closestBadge(r0.startContainer) || _closestBadge(r0.endContainer);
+                        if (!detectedBadge) {
+                            try {
+                                var frag = r0.cloneContents();
+                                if (frag && frag.querySelector) {
+                                    detectedBadge = frag.querySelector('.clickable_cards');
+                                }
+                            } catch(_eFrag) {}
+                        }
+                        if (!detectedBadge && /^\s*\d{10,}\s*$/.test(textValue)) {
+                            detectedBadge = _findBadgeAtCaret(r0.startContainer, r0.startOffset) ||
+                                            _findBadgeAtCaret(r0.endContainer, r0.endOffset);
+                        }
+                    } else {
+                        detectedBadge = _findBadgeAtCaret(r0.startContainer, r0.startOffset);
+                    }
+                }
                 _insertMarkerAtCursor(sel);
+            }
+
+            if (detectedBadge) {
+                var badgeNid = _extractBadgeNid(detectedBadge);
+                if (badgeNid) {
+                    var trimmedSel = (textValue || '').trim();
+                    if (!trimmedSel || trimmedSel.indexOf(badgeNid) !== -1) {
+                        isExistingBadge = true;
+                        textValue = badgeNid;
+                    }
+                }
+            }
+
+            // Sauvegarder l'index du champ actif pour restauration
+            var curFieldIdx = (typeof window._ednResolveActiveFieldIndex === 'function')
+                ? window._ednResolveActiveFieldIndex()
+                : -1;
+            if (curFieldIdx < 0 && detectedBadge && detectedBadge.isConnected && typeof window._ednResolveActiveFieldIndex === 'function') {
+                curFieldIdx = window._ednResolveActiveFieldIndex(detectedBadge);
+            }
+            if (curFieldIdx >= 0) {
+                window._ednSavedFieldIndex = curFieldIdx;
+                window._ednLastActiveField = curFieldIdx;
+            } else if (typeof window._ednLastActiveField === 'number' && window._ednLastActiveField >= 0) {
+                window._ednSavedFieldIndex = window._ednLastActiveField;
             }
 
             if (!textValue.trim() && active) {
@@ -3946,7 +4236,12 @@ def handle_editor_button(editor):
                     }
                 }
             }
-            return JSON.stringify({text: textValue.toString(), isFullField: isFullField});
+            return JSON.stringify({
+                text: textValue.toString(),
+                isFullField: isFullField,
+                isExistingBadge: isExistingBadge,
+                fieldIndex: curFieldIdx
+            });
         })();
     """, lambda res: _on_selection_check(editor, res))
 
@@ -3956,128 +4251,183 @@ def _on_selection_check(editor, result):
         data = json.loads(result)
         text = data.get("text", "")
         full_field = data.get("isFullField", False)
+        is_existing_badge = bool(data.get("isExistingBadge", False))
+        field_index = data.get("fieldIndex", -1)
     except:
         text = str(result).strip() if result else ""
         full_field = False
-        
-    matches = re.findall(r"\d+", text)
-    
-    if matches:
-        nid = matches[0]
-        if len(nid) > 9: # timestamp check roughly
-            # Vérifier le contexte de la ligne pour décider du comportement :
-            # - Ligne vide / NID seul → incruster recto automatiquement
-            # - Ligne avec dash "—" → juste transformer en hyperlien (pas de recto)
-            # - Ligne avec du texte (sans dash) → incruster recto
-            def _check_line_context(line_info):
-                try:
-                    info = json.loads(line_info) if isinstance(line_info, str) else {}
-                except:
-                    info = {}
-                has_dash = info.get('hasDash', False)
-                is_empty = info.get('isEmpty', False)
-                is_first_line = bool(info.get('isFirstLine', False))
-                
-                if has_dash:
-                    # La ligne a déjà un titre avec dash → juste le NID en hyperlien
-                    create_link_for_nid(editor, nid, with_recto=False, is_first_line=is_first_line)
-                else:
-                    # Ligne vide ou sans dash → incruster le recto
-                    create_link_for_nid(editor, nid, with_recto=True, is_first_line=is_first_line)
-            
-            # Interroger le JS pour connaître le contexte de la ligne
+        is_existing_badge = False
+        field_index = -1
+
+    target_fidx = field_index if isinstance(field_index, int) and field_index >= 0 else None
+    long_matches = [m for m in re.findall(r"\d+", text) if len(m) > 9]
+
+    if long_matches:
+        nid = long_matches[0]
+        # Vérifier le contexte de la ligne pour décider du comportement :
+        # - NID déjà dans un badge <kbd> → remplacer le titre existant par le recto complet
+        # - Ligne vide / NID seul → incruster recto intelligent automatiquement
+        # - Ligne avec dash "—" (NID brut) → juste transformer en hyperlien (pas de recto)
+        # - Ligne avec du texte (sans dash) → incruster recto intelligent
+        def _check_line_context(line_info):
             try:
-                editor.web.evalWithCallback(r"""
-                    (function() {
-                        var result = {hasDash: false, isEmpty: false, isFirstLine: false};
-                        try {
-                            var active = document.activeElement;
-                            var sel = null;
-                            if (active && active.shadowRoot && typeof active.shadowRoot.getSelection === 'function') sel = active.shadowRoot.getSelection();
-                            else sel = window.getSelection();
-                            
-                            var range = (window._ednSavedRange) ? window._ednSavedRange : (sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null);
-                            if (range) {
-                                var container = range.startContainer;
-                                var editable = container;
-                                while (editable && editable.tagName !== 'ANKI-EDITABLE' && !editable.isContentEditable) {
-                                    editable = editable.parentNode || (editable.getRootNode && editable.getRootNode().host);
-                                }
-                                if (editable) {
-                                    function getCurrentLineText(r, ed) {
-                                        try {
-                                            var preRange = document.createRange();
-                                            preRange.selectNodeContents(ed);
-                                            preRange.setEnd(r.startContainer, r.startOffset);
-                                            var divPre = document.createElement('div');
-                                            divPre.appendChild(preRange.cloneContents());
-                                            var htmlPre = divPre.innerHTML;
-                                            var cleanHtmlPre = htmlPre.replace(/<br\s*\/?>|<\/p>|<\/div>|<\/li>/gi, '\n');
-                                            var linesPre = cleanHtmlPre.split('\n');
-                                            var lastLinePreHtml = linesPre[linesPre.length - 1];
-                                            var tempDivPre = document.createElement('div');
-                                            tempDivPre.innerHTML = lastLinePreHtml;
-                                            var textPre = tempDivPre.textContent || tempDivPre.innerText || "";
+                info = json.loads(line_info) if isinstance(line_info, str) else {}
+            except:
+                info = {}
+            has_dash = info.get('hasDash', False)
+            is_first_line = bool(info.get('isFirstLine', False))
+            line_html = info.get('lineHtml', '') or ''
+            badge_on_line = bool(
+                line_html and re.search(_kbd_badge_full_pattern(nid), line_html, flags=re.IGNORECASE | re.DOTALL)
+            )
 
-                                            var postRange = document.createRange();
-                                            postRange.selectNodeContents(ed);
-                                            postRange.setStart(r.endContainer, r.endOffset);
-                                            var divPost = document.createElement('div');
-                                            divPost.appendChild(postRange.cloneContents());
-                                            var htmlPost = divPost.innerHTML;
-                                            var cleanHtmlPost = htmlPost.replace(/<br\s*\/?>|<p\s*>|<div\s*>|<li\s*>/gi, '\n');
-                                            var linesPost = cleanHtmlPost.split('\n');
-                                            var firstLinePostHtml = linesPost[0];
-                                            var tempDivPost = document.createElement('div');
-                                            tempDivPost.innerHTML = firstLinePostHtml;
-                                            var textPost = tempDivPost.textContent || tempDivPost.innerText || "";
+            if is_existing_badge or badge_on_line:
+                # NID déjà formaté en badge <kbd> : importer le recto complet en remplacement du titre
+                create_link_for_nid(
+                    editor,
+                    nid,
+                    with_recto=True,
+                    is_first_line=is_first_line,
+                    force_full_recto=True,
+                    replace_existing_title=True,
+                    target_fidx=target_fidx,
+                )
+            elif has_dash:
+                # La ligne a déjà un titre avec dash → juste le NID en hyperlien
+                create_link_for_nid(editor, nid, with_recto=False, is_first_line=is_first_line, target_fidx=target_fidx)
+            else:
+                # Ligne vide ou sans dash → incruster le recto
+                create_link_for_nid(editor, nid, with_recto=True, is_first_line=is_first_line, target_fidx=target_fidx)
 
-                                            return (textPre + textPost).trim();
-                                        } catch (e) {
-                                            return "";
-                                        }
-                                    }
-                                    var lineText = getCurrentLineText(range, editable);
-                                    result.hasDash = lineText.includes('\u2014') || lineText.includes('\u2013') || lineText.includes('—') || lineText.includes('–');
-                                    var stripped = lineText.replace(/\d{10,}/g, '').trim();
-                                    result.isEmpty = stripped.length === 0;
+        # Interroger le JS pour connaître le contexte de la ligne
+        try:
+            editor.web.evalWithCallback(r"""
+                (function() {
+                    var result = {hasDash: false, isEmpty: false, isFirstLine: false, lineHtml: ''};
+                    try {
+                        var active = document.activeElement;
+                        var sel = null;
+                        if (active && active.shadowRoot && typeof active.shadowRoot.getSelection === 'function') sel = active.shadowRoot.getSelection();
+                        else sel = window.getSelection();
 
+                        var range = (window._ednSavedRange) ? window._ednSavedRange : (sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null);
+                        if (range) {
+                            var container = range.startContainer;
+                            var editable = container;
+                            while (editable && editable.tagName !== 'ANKI-EDITABLE' && !editable.isContentEditable) {
+                                editable = editable.parentNode || (editable.getRootNode && editable.getRootNode().host);
+                            }
+                            if (editable) {
+                                function getCurrentLineContext(r, ed) {
                                     try {
-                                        var preRangeAll = document.createRange();
-                                        preRangeAll.selectNodeContents(editable);
-                                        preRangeAll.setEnd(range.startContainer, range.startOffset);
-                                        var divPreAll = document.createElement('div');
-                                        divPreAll.appendChild(preRangeAll.cloneContents());
-                                        var htmlPreAll = divPreAll.innerHTML;
-                                        result.isFirstLine = !(/<br\s*\/?>|<\/p>|<\/div>|<\/li>/i.test(htmlPreAll));
-                                    } catch(eFL) {
-                                        result.isFirstLine = false;
+                                        var preRange = document.createRange();
+                                        preRange.selectNodeContents(ed);
+                                        preRange.setEnd(r.startContainer, r.startOffset);
+                                        var divPre = document.createElement('div');
+                                        divPre.appendChild(preRange.cloneContents());
+                                        var htmlPre = divPre.innerHTML;
+                                        var cleanHtmlPre = htmlPre.replace(/<br\s*\/?>|<\/p>|<\/div>|<\/li>/gi, '\n');
+                                        var linesPre = cleanHtmlPre.split('\n');
+                                        var lastLinePreHtml = linesPre[linesPre.length - 1];
+                                        var tempDivPre = document.createElement('div');
+                                        tempDivPre.innerHTML = lastLinePreHtml;
+                                        var textPre = tempDivPre.textContent || tempDivPre.innerText || "";
+
+                                        var midDiv = document.createElement('div');
+                                        midDiv.appendChild(r.cloneContents());
+                                        var midHtml = midDiv.innerHTML;
+                                        var midText = midDiv.textContent || midDiv.innerText || "";
+
+                                        var postRange = document.createRange();
+                                        postRange.selectNodeContents(ed);
+                                        postRange.setStart(r.endContainer, r.endOffset);
+                                        var divPost = document.createElement('div');
+                                        divPost.appendChild(postRange.cloneContents());
+                                        var htmlPost = divPost.innerHTML;
+                                        var cleanHtmlPost = htmlPost.replace(/<br\s*\/?>|<p\s*>|<div\s*>|<li\s*>/gi, '\n');
+                                        var linesPost = cleanHtmlPost.split('\n');
+                                        var firstLinePostHtml = linesPost[0];
+                                        var tempDivPost = document.createElement('div');
+                                        tempDivPost.innerHTML = firstLinePostHtml;
+                                        var textPost = tempDivPost.textContent || tempDivPost.innerText || "";
+
+                                        return {
+                                            text: (textPre + midText + textPost).trim(),
+                                            html: lastLinePreHtml + midHtml + firstLinePostHtml
+                                        };
+                                    } catch (e) {
+                                        return { text: "", html: "" };
                                     }
+                                }
+                                var lineCtx = getCurrentLineContext(range, editable);
+                                var lineText = lineCtx.text;
+                                result.lineHtml = lineCtx.html;
+                                result.hasDash = lineText.includes('\u2014') || lineText.includes('\u2013') || lineText.includes('—') || lineText.includes('–');
+                                var stripped = lineText.replace(/\d{10,}/g, '').trim();
+                                result.isEmpty = stripped.length === 0;
+
+                                try {
+                                    var preRangeAll = document.createRange();
+                                    preRangeAll.selectNodeContents(editable);
+                                    preRangeAll.setEnd(range.startContainer, range.startOffset);
+                                    var divPreAll = document.createElement('div');
+                                    divPreAll.appendChild(preRangeAll.cloneContents());
+                                    var htmlPreAll = divPreAll.innerHTML;
+                                    result.isFirstLine = !(/<br\s*\/?>|<\/p>|<\/div>|<\/li>/i.test(htmlPreAll));
+                                } catch(eFL) {
+                                    result.isFirstLine = false;
                                 }
                             }
-                        } catch(e) {}
-                        return JSON.stringify(result);
-                    })();
-                """, _check_line_context)
-            except:
-                # Fallback : toujours incruster le recto
-                create_link_for_nid(editor, nid, with_recto=True)
-            return
+                        }
+                    } catch(e) {}
+                    return JSON.stringify(result);
+                })();
+            """, _check_line_context)
+        except:
+            if is_existing_badge:
+                create_link_for_nid(
+                    editor,
+                    nid,
+                    with_recto=True,
+                    force_full_recto=True,
+                    replace_existing_title=True,
+                    target_fidx=target_fidx,
+                )
+            else:
+                create_link_for_nid(editor, nid, with_recto=True, target_fidx=target_fidx)
+        return
     
     # Texte non-NID sélectionné ? Le sauvegarder pour le passage au GUI
     selected_text = text.strip() if text and text.strip() else ""
     open_search_dialog(editor, selected_text=selected_text)
 
-def create_link_for_nid(editor, nid, with_recto=False, is_first_line=False):
+def create_link_for_nid(
+    editor,
+    nid,
+    with_recto=False,
+    is_first_line=False,
+    force_full_recto=False,
+    replace_existing_title=False,
+    target_fidx=None,
+):
+    """Crée un lien vers nid ou remplace le titre d'un badge existant par le recto complet."""
     try:
         note = mw.col.get_note(int(nid))
+        s_note = _get_editor_note(editor)
         recto = None
-        if with_recto:
-            s_note = _get_editor_note(editor)
+        if force_full_recto:
+            recto = get_note_recto(note, 240, source_note=s_note)
+        elif with_recto:
             can_main = not _note_has_main_link(s_note)
             recto = generate_smart_link_label(s_note, note, allow_main=can_main) or get_note_recto(note, 240, source_note=s_note)
-        LinkInserter(editor).insert_link([(nid, recto)], is_first_line=is_first_line)
-    except:
+        LinkInserter(editor).insert_link(
+            [(nid, recto)],
+            mirror_requested=not replace_existing_title,
+            target_fidx=target_fidx,
+            is_first_line=is_first_line,
+            replace_existing_title=replace_existing_title,
+        )
+    except Exception:
         tooltip(f"Note {nid} non trouvée.")
         open_search_dialog(editor)
 
@@ -4633,6 +4983,74 @@ def _do_editor_init(editor: Editor):
             return e.target && e.target.closest ? e.target.closest(".clickable_cards") : null;
         }
 
+        function _getBadgeNid(badge) {
+            if (!badge) return '';
+            var nid = (badge.dataset && badge.dataset.nid) ? badge.dataset.nid.trim() : '';
+            if (!nid && badge.getAttribute) {
+                nid = (badge.getAttribute('data-nid') || '').trim();
+            }
+            if (nid && /^\d{9,}$/.test(nid)) return nid;
+            var s = badge.querySelector && badge.querySelector('.edn-nid');
+            if (s) {
+                var st = (s.textContent || '').trim();
+                if (/^\d{9,}$/.test(st)) return st;
+            }
+            if (badge.getAttribute) {
+                var oc = badge.getAttribute('data-onclick') || badge.getAttribute('onclick');
+                if (oc) {
+                    var m = oc.match(/\d{9,}/);
+                    if (m) return m[0];
+                }
+            }
+            var raw = (badge.innerText || badge.textContent || '').trim().replace(/[^0-9]/g, '');
+            return /^\d{9,}$/.test(raw) ? raw : '';
+        }
+
+        function _isNodeInPreviewBox(node) {
+            if (!node) return false;
+            var box = document.getElementById('edn-preview-box');
+            return !!(box && (node === box || box.contains(node)));
+        }
+
+        function _isEventInPreviewBox(e) {
+            var box = document.getElementById('edn-preview-box');
+            if (!box || !e) return false;
+            if (e.composedPath) {
+                var path = e.composedPath();
+                for (var i = 0; i < path.length; i++) {
+                    if (path[i] === box) return true;
+                }
+            }
+            return !!(e.target && (e.target === box || box.contains(e.target)));
+        }
+
+        function _clearEdnHoverTimer() {
+            if (window._ednHoverTimer) {
+                clearTimeout(window._ednHoverTimer);
+                window._ednHoverTimer = null;
+            }
+            window._ednEdHoverTimerNid = null;
+        }
+
+        // Capture-phase click handler for badges inside #edn-preview-box (click opens target in Browser)
+        if (!window._ednEditorPreviewClickInit) {
+            window._ednEditorPreviewClickInit = true;
+            document.addEventListener('click', function(e) {
+                var previewBox = document.getElementById('edn-preview-box');
+                if (!previewBox) return;
+                var t = _findCardBadge(e);
+                if (!t || !previewBox.contains(t)) return;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                _clearEdnHoverTimer();
+                window._ednPreviewBadgeClicked = true;
+                var nid = _getBadgeNid(t);
+                if (nid && nid.length >= 9) {
+                    window.cards_ct_click(nid, true);
+                }
+            }, true);
+        }
+
         // Delegated click handler for badges in the editor
         // (the reviewer has one in _add_to_card_script_body, but editor doesn't)
         if (!window._ednEditorDelegatedClick) {
@@ -4640,15 +5058,11 @@ def _do_editor_init(editor: Editor):
             document.addEventListener('click', function(e) {
                 var t = _findCardBadge(e);
                 if (!t) return;
-                
-                var nid = '';
-                if (t.dataset && t.dataset.nid) nid = t.dataset.nid;
-                else {
-                    var s = t.querySelector && t.querySelector('.edn-nid');
-                    if (s) nid = s.textContent.trim();
-                    else nid = (t.innerText || '').trim().replace(/[^0-9]/g, '');
-                }
-                
+                var previewBox = document.getElementById('edn-preview-box');
+                if (previewBox && previewBox.contains(t)) return;
+
+                var nid = _getBadgeNid(t);
+
                 // Exiger Ctrl ou Cmd dans l'éditeur pour ouvrir la carte
                 if (e.ctrlKey || e.metaKey) {
                     if (nid && nid.length > 9) {
@@ -4758,15 +5172,21 @@ def _do_editor_init(editor: Editor):
         if (!window._ednEditorDelegatedPointerDown) {
             window._ednEditorDelegatedPointerDown = true;
             document.addEventListener('pointerdown', function(e) {
+                var inPreviewBox = _isEventInPreviewBox(e);
                 var t = _findCardBadge(e);
-                if (t) {
-                    var nid = '';
-                    if (t.dataset && t.dataset.nid) nid = t.dataset.nid;
-                    else {
-                        var s = t.querySelector && t.querySelector('.edn-nid');
-                        if (s) nid = s.textContent.trim();
-                        else nid = (t.innerText || '').trim().replace(/[^0-9]/g, '');
+                if (inPreviewBox) {
+                    if (e.button === 0 && t) {
+                        _clearEdnHoverTimer();
+                        window._ednPreviewBadgeClicked = true;
+                        window._ednContextMenuActive = false;
+                    } else if (e.button === 2) {
+                        window._ednContextMenuActive = true;
                     }
+                } else if (e.button !== 2) {
+                    window._ednContextMenuActive = false;
+                }
+                if (t) {
+                    var nid = _getBadgeNid(t);
                     if (nid && nid.length > 9) {
                         var defText = '';
                         var childNodes = t.childNodes;
@@ -4794,6 +5214,17 @@ def _do_editor_init(editor: Editor):
                         return;
                     }
                 }
+                if (inPreviewBox && e.button === 2) {
+                    var previewBox = document.getElementById('edn-preview-box');
+                    var iso = previewBox ? previewBox.querySelector('.edn-preview-isolated') : null;
+                    var pNid = (iso && iso.dataset && iso.dataset.nid) ? iso.dataset.nid.trim() : (window._ednEdCurrentPreviewNid || '');
+                    if (pNid && /^\d{9,}$/.test(pNid)) {
+                        var msgPreview = 'edn_right_click_nid:' + pNid + '|||';
+                        if (typeof pycmd !== 'undefined') pycmd(msgPreview);
+                        else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msgPreview);
+                        return;
+                    }
+                }
                 var msg = 'edn_right_click_nid:none';
                 if (typeof pycmd !== 'undefined') pycmd(msg);
                 else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msg);
@@ -4803,15 +5234,13 @@ def _do_editor_init(editor: Editor):
         if (!window._ednEditorDelegatedContextMenu) {
             window._ednEditorDelegatedContextMenu = true;
             document.addEventListener('contextmenu', function(e) {
+                var inPreviewBox = _isEventInPreviewBox(e);
+                if (inPreviewBox) {
+                    window._ednContextMenuActive = true;
+                }
                 var t = _findCardBadge(e);
                 if (t) {
-                    var nid = '';
-                    if (t.dataset && t.dataset.nid) nid = t.dataset.nid;
-                    else {
-                        var s = t.querySelector && t.querySelector('.edn-nid');
-                        if (s) nid = s.textContent.trim();
-                        else nid = (t.innerText || '').trim().replace(/[^0-9]/g, '');
-                    }
+                    var nid = _getBadgeNid(t);
                     if (nid && nid.length > 9) {
                         var defText = '';
                         var childNodes = t.childNodes;
@@ -4836,6 +5265,17 @@ def _do_editor_init(editor: Editor):
                         var msg = 'edn_right_click_nid:' + nid + '|||' + defText;
                         if (typeof pycmd !== 'undefined') pycmd(msg);
                         else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msg);
+                        return;
+                    }
+                }
+                if (inPreviewBox) {
+                    var previewBox = document.getElementById('edn-preview-box');
+                    var iso = previewBox ? previewBox.querySelector('.edn-preview-isolated') : null;
+                    var pNid = (iso && iso.dataset && iso.dataset.nid) ? iso.dataset.nid.trim() : (window._ednEdCurrentPreviewNid || '');
+                    if (pNid && /^\d{9,}$/.test(pNid)) {
+                        var msgPreview = 'edn_right_click_nid:' + pNid + '|||';
+                        if (typeof pycmd !== 'undefined') pycmd(msgPreview);
+                        else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msgPreview);
                         return;
                     }
                 }
@@ -5012,22 +5452,23 @@ def _do_editor_init(editor: Editor):
         // APERÇU ALT + SURVOL DANS L'ÉDITEUR (#edn-preview-box)
         // Comportement calqué sur la preview basique :
         // - Mouse In avec Alt (pré-activé ou activé sur le badge) avec délai 100ms
+        // - Navigation imbriquée au survol du curseur dans #edn-preview-box (sans Alt)
         // - Maintien dans la bulle d'aperçu au survol (mouseenter / mouseleave)
         // - Mouse Out avec temporisation 300ms pour passage fluide badge -> bulle
-        // - Fermeture immédiate sur clic en dehors ou Échap
+        // - Retour arrière (Alt+Flèche gauche, Alt+Z, bouton souris 3) & Échap isolé
+        // - Fermeture instantanée sur clic en dehors
         // =========================================================================
         window._ednHoverTimer = null;
         window._ednHideTimer = null;
+        window._ednPreviewUpdating = false;
+        window._ednLastPopupTime = 0;
+        window._ednPreviewBadgeClicked = false;
+        window._ednContextMenuActive = false;
+        window._ednEdPreviewHistory = [];
+        window._ednEdHoverTimerNid = null;
+        window._ednEdCurrentPreviewNid = null;
         var _ednEdCurrentHoverBadge = null;
-        var _ednEdCurrentPreviewNid = null;
-
-        function _getBadgeNid(badge) {
-            if (!badge) return '';
-            if (badge.dataset && badge.dataset.nid) return badge.dataset.nid.trim();
-            var s = badge.querySelector && badge.querySelector('.edn-nid');
-            if (s) return s.textContent.trim();
-            return (badge.innerText || '').trim().replace(/[^0-9]/g, '');
-        }
+        var _ednEdLastBackBtnTime = 0;
 
         window._ednGetOrCreateBox = function() {
             var box = document.getElementById("edn-preview-box");
@@ -5042,13 +5483,16 @@ def _do_editor_init(editor: Editor):
                         clearTimeout(window._ednHideTimer);
                         window._ednHideTimer = null;
                     }
-                    if (window._ednHoverTimer) {
-                        clearTimeout(window._ednHoverTimer);
-                        window._ednHoverTimer = null;
+                    if (!_isNodeInPreviewBox(_ednEdCurrentHoverBadge)) {
+                        _clearEdnHoverTimer();
                     }
                 });
 
                 box.addEventListener("mouseleave", function(e) {
+                    if (window._ednPreviewUpdating || window._ednContextMenuActive) {
+                        return;
+                    }
+                    _clearEdnHoverTimer();
                     if (window._edn_parent_badge) {
                         var rel = e.relatedTarget;
                         if (rel && (rel === window._edn_parent_badge || window._edn_parent_badge.contains(rel))) {
@@ -5057,6 +5501,7 @@ def _do_editor_init(editor: Editor):
                     }
                     if (window._ednHideTimer) clearTimeout(window._ednHideTimer);
                     window._ednHideTimer = setTimeout(function() {
+                        if (window._ednPreviewUpdating || window._ednContextMenuActive) return;
                         _hideEdnEditorPreview();
                     }, 120);
                 });
@@ -5097,17 +5542,16 @@ def _do_editor_init(editor: Editor):
                 box.style.maxHeight = Math.max(120, spaceAbove) + "px";
             }
 
-            // Calcul horizontal : priorité à droite du badge (+6px)
+            // Calcul horizontal : priorité à droite du badge (+6px), ancrage par la droite si bascule à gauche
             var left = anchorRect.right + 6;
             if (left + boxWidth > viewportWidth - 10) {
-                // Si dépassement à droite, basculer à gauche du badge
-                var leftCandidate = anchorRect.left - boxWidth - 6;
-                if (leftCandidate < 10) {
+                var rightOffset = viewportWidth - anchorRect.left + 6;
+                if (anchorRect.left - boxWidth - 6 < 10) {
                     box.style.left = "10px";
                     box.style.right = "auto";
                 } else {
-                    box.style.left = leftCandidate + "px";
-                    box.style.right = "auto";
+                    box.style.left = "auto";
+                    box.style.right = rightOffset + "px";
                 }
             } else {
                 box.style.left = left + "px";
@@ -5116,10 +5560,7 @@ def _do_editor_init(editor: Editor):
         };
 
         function _hideEdnEditorPreview() {
-            if (window._ednHoverTimer) {
-                clearTimeout(window._ednHoverTimer);
-                window._ednHoverTimer = null;
-            }
+            _clearEdnHoverTimer();
             if (window._ednHideTimer) {
                 clearTimeout(window._ednHideTimer);
                 window._ednHideTimer = null;
@@ -5130,31 +5571,75 @@ def _do_editor_init(editor: Editor):
             }
             window._edn_hover_target = null;
             window._edn_parent_badge = null;
-            _ednEdCurrentPreviewNid = null;
+            window._ednEdCurrentPreviewNid = null;
+            window._ednEdPreviewHistory = [];
+            window._ednPreviewBadgeClicked = false;
+            window._ednPreviewUpdating = false;
+            window._ednContextMenuActive = false;
         }
 
-        function _triggerEdnAltPreview(badge) {
+        function _triggerEdnNestedPreview(badge) {
             if (!badge) return;
+            if (window._ednPreviewBadgeClicked) return;
             var nid = _getBadgeNid(badge);
             if (!nid || nid.length < 9) return;
+            if (window._ednEdCurrentPreviewNid === nid) return;
 
-            var box = document.getElementById("edn-preview-box");
-            if (box && box.style.display === "block" && _ednEdCurrentPreviewNid === nid) {
-                return;
+            if (!window._ednEdPreviewHistory) window._ednEdPreviewHistory = [];
+            var prevNid = window._ednEdCurrentPreviewNid;
+            if (prevNid && (window._ednEdPreviewHistory.length === 0 || window._ednEdPreviewHistory[window._ednEdPreviewHistory.length - 1] !== prevNid)) {
+                window._ednEdPreviewHistory.push(prevNid);
             }
 
-            _ednEdCurrentPreviewNid = nid;
+            // Conserver window._edn_parent_badge ancré sur le badge d'origine dans l'éditeur
             window._edn_hover_target = badge;
-            window._edn_parent_badge = badge;
+            window._ednEdCurrentPreviewNid = nid;
 
             if (typeof pycmd !== 'undefined') pycmd("cards_ct_hover:" + nid);
             else if (typeof bridgeCommand !== 'undefined') bridgeCommand("cards_ct_hover:" + nid);
         }
 
+        function _triggerEdnAltPreview(badge) {
+            if (!badge) return;
+            if (_isNodeInPreviewBox(badge)) {
+                _triggerEdnNestedPreview(badge);
+                return;
+            }
+            var nid = _getBadgeNid(badge);
+            if (!nid || nid.length < 9) return;
+
+            var box = document.getElementById("edn-preview-box");
+            if (box && box.style.display === "block" && window._ednEdCurrentPreviewNid === nid && window._edn_parent_badge === badge) {
+                return;
+            }
+
+            window._ednEdCurrentPreviewNid = nid;
+            window._edn_hover_target = badge;
+            window._edn_parent_badge = badge;
+            window._ednEdPreviewHistory = [];
+            window._ednPreviewBadgeClicked = false;
+
+            if (typeof pycmd !== 'undefined') pycmd("cards_ct_hover:" + nid);
+            else if (typeof bridgeCommand !== 'undefined') bridgeCommand("cards_ct_hover:" + nid);
+        }
+
+        function _navigateEdnPreviewBack() {
+            if (window._ednEdPreviewHistory && window._ednEdPreviewHistory.length > 0) {
+                var prevNid = window._ednEdPreviewHistory.pop();
+                window._ednEdCurrentPreviewNid = prevNid;
+                window._edn_hover_target = window._edn_parent_badge;
+                window._ednPreviewBadgeClicked = false;
+                if (typeof pycmd !== 'undefined') pycmd("cards_ct_hover:" + prevNid);
+                else if (typeof bridgeCommand !== 'undefined') bridgeCommand("cards_ct_hover:" + prevNid);
+                return true;
+            }
+            return false;
+        }
+
         window.show_edn_preview = function(html, virtualFlagColor) {
             var box = window._ednGetOrCreateBox();
             var anchor = window._edn_parent_badge || window._edn_hover_target;
-            if (!anchor) {
+            if (!anchor || !anchor.isConnected) {
                 if (box) box.style.display = "none";
                 return;
             }
@@ -5163,6 +5648,9 @@ def _do_editor_init(editor: Editor):
                 if (box) box.style.display = "none";
                 return;
             }
+
+            window._ednLastPopupTime = Date.now();
+            window._ednPreviewUpdating = true;
 
             var tempDiv = document.createElement('div');
             tempDiv.innerHTML = html;
@@ -5178,6 +5666,33 @@ def _do_editor_init(editor: Editor):
             }
 
             box.innerHTML = tempDiv.innerHTML;
+            box.scrollTop = 0;
+
+            box.querySelectorAll('.section').forEach(function(section) {
+                var items = section.querySelector('.items');
+                if (items) {
+                    var cleanedHtml = items.innerHTML
+                        .replace(/<!--[\s\S]*?-->/g, '')
+                        .replace(/<br\s*\/?>/gi, '')
+                        .replace(/&nbsp;/gi, '')
+                        .trim();
+                    var hasImage = items.querySelector('img') !== null;
+                    var hasCanvas = items.querySelector('canvas') !== null;
+                    var hasSvg = items.querySelector('svg') !== null;
+                    var hasKbd = items.querySelector('kbd') !== null;
+                    if (cleanedHtml === '' && !hasImage && !hasCanvas && !hasSvg && !hasKbd) {
+                        section.style.setProperty('display', 'none', 'important');
+                        var mega = section.closest('[id*="MegaContainer"]');
+                        if (mega) {
+                            mega.style.setProperty('display', 'none', 'important');
+                        }
+                        if (section.previousElementSibling && section.previousElementSibling.classList.contains('barHider')) {
+                            section.previousElementSibling.style.setProperty('display', 'none', 'important');
+                        }
+                    }
+                }
+            });
+
             box.style.display = "block";
             box.style.overflowY = "auto";
 
@@ -5185,35 +5700,79 @@ def _do_editor_init(editor: Editor):
                 window._ednPositionAndSizeBox(anchorRect);
             }
             requestAnimationFrame(function() {
-                if (anchor) {
+                window._ednPreviewUpdating = false;
+                if (anchor && anchor.isConnected) {
                     var r = anchor.getBoundingClientRect();
                     if (window._ednPositionAndSizeBox) window._ednPositionAndSizeBox(r);
                 }
             });
+
+            if (typeof MathJax !== 'undefined' && MathJax.typesetPromise) {
+                try {
+                    if (MathJax.typesetClear) { MathJax.typesetClear([box]); }
+                    MathJax.typesetPromise([box]).then(function() {
+                        if (anchor && anchor.isConnected && window._ednPositionAndSizeBox) {
+                            window._ednPositionAndSizeBox(anchor.getBoundingClientRect());
+                        }
+                    }).catch(function(){});
+                } catch(eMath) {}
+            }
         };
 
-        // 1. Gestion Mouse In (avec Alt pré-activé ou activé sur le badge)
-        function _handleBadgeMouseIn(badge, e) {
+        // 1. Gestion Mouse In (Alt dans l'éditeur, curseur libre dans #edn-preview-box)
+        function _handleBadgeMouseIn(badge, e, fromMouseMove) {
             _ednEdCurrentHoverBadge = badge;
+            var isInsidePreview = _isNodeInPreviewBox(badge);
+            var altOnly = !!(e && e.altKey && !e.ctrlKey && !e.metaKey);
 
-            // Annuler tout hide timer si on survole un badge
-            if (window._ednHideTimer) {
-                clearTimeout(window._ednHideTimer);
-                window._ednHideTimer = null;
+            if (isInsidePreview || badge === window._edn_parent_badge || altOnly) {
+                if (window._ednHideTimer) {
+                    clearTimeout(window._ednHideTimer);
+                    window._ednHideTimer = null;
+                }
             }
 
-            // Alt pré-activé (tenu enfoncé en survolant le badge, sans Ctrl ni Meta)
-            if (badge && e.altKey && !e.ctrlKey && !e.metaKey) {
+            if (isInsidePreview) {
+                if (window._ednLastPopupTime && (Date.now() - window._ednLastPopupTime < 150)) {
+                    return;
+                }
+                var innerNid = _getBadgeNid(badge);
+                if (!innerNid || innerNid.length < 9 || window._ednEdCurrentPreviewNid === innerNid) {
+                    return;
+                }
+                if (!fromMouseMove) {
+                    window._ednPreviewBadgeClicked = false;
+                }
+                if (window._ednHoverTimer && window._ednEdHoverTimerNid === innerNid) {
+                    return;
+                }
+                _clearEdnHoverTimer();
+                window._ednEdHoverTimerNid = innerNid;
+                window._ednHoverTimer = setTimeout(function() {
+                    window._ednHoverTimer = null;
+                    window._ednEdHoverTimerNid = null;
+                    _triggerEdnNestedPreview(badge);
+                }, 100);
+                return;
+            }
+
+            if (badge && altOnly) {
                 var nid = _getBadgeNid(badge);
-                if (!nid) return;
+                if (!nid || nid.length < 9) return;
 
                 var box = document.getElementById("edn-preview-box");
-                if (box && box.style.display === "block" && _ednEdCurrentPreviewNid === nid) {
+                if (box && box.style.display === "block" && window._ednEdCurrentPreviewNid === nid && window._edn_parent_badge === badge) {
+                    return;
+                }
+                if (window._ednHoverTimer && window._ednEdHoverTimerNid === nid) {
                     return;
                 }
 
-                if (window._ednHoverTimer) clearTimeout(window._ednHoverTimer);
+                _clearEdnHoverTimer();
+                window._ednEdHoverTimerNid = nid;
                 window._ednHoverTimer = setTimeout(function() {
+                    window._ednHoverTimer = null;
+                    window._ednEdHoverTimerNid = null;
                     _triggerEdnAltPreview(badge);
                 }, 100); // 100ms conforme à la preview basique
             }
@@ -5222,16 +5781,17 @@ def _do_editor_init(editor: Editor):
         document.addEventListener('mouseover', function(e) {
             var badge = _findCardBadge(e);
             if (badge) {
-                _handleBadgeMouseIn(badge, e);
+                _handleBadgeMouseIn(badge, e, false);
             }
         }, true);
 
         document.addEventListener('mousemove', function(e) {
             var badge = _findCardBadge(e);
             if (badge) {
-                _handleBadgeMouseIn(badge, e);
+                _handleBadgeMouseIn(badge, e, true);
             } else {
                 _ednEdCurrentHoverBadge = null;
+                _clearEdnHoverTimer();
             }
         }, true);
 
@@ -5247,6 +5807,12 @@ def _do_editor_init(editor: Editor):
                 try {
                     if (related.closest && related.closest('.clickable_cards') === target) return;
                 } catch(errRel) {}
+            }
+
+            _clearEdnHoverTimer();
+
+            if (window._ednPreviewUpdating || window._ednContextMenuActive) {
+                return;
             }
 
             var box = document.getElementById("edn-preview-box");
@@ -5266,13 +5832,9 @@ def _do_editor_init(editor: Editor):
                 return;
             }
 
-            if (window._ednHoverTimer) {
-                clearTimeout(window._ednHoverTimer);
-                window._ednHoverTimer = null;
-            }
-
             if (window._ednHideTimer) clearTimeout(window._ednHideTimer);
             window._ednHideTimer = setTimeout(function() {
+                if (window._ednContextMenuActive || window._ednPreviewUpdating) return;
                 var b = document.getElementById("edn-preview-box");
                 if (b && b.style.display !== "none") {
                     try {
@@ -5283,8 +5845,10 @@ def _do_editor_init(editor: Editor):
             }, 300); // 300ms conforme à la preview basique
         }, true);
 
-        // 3. Alt activé : appui sur Alt alors que le curseur est déjà posé sur un badge (sans Ctrl)
+        // 3. Alt activé, retour historique (Alt+Flèche gauche / Alt+Z / bouton souris 3) et Échap isolé
         document.addEventListener('keydown', function(e) {
+            var box = document.getElementById("edn-preview-box");
+            var isBoxVisible = !!(box && box.style.display !== "none");
             if (e.key === 'Alt') {
                 if (e.ctrlKey || e.metaKey) return;
                 if (_ednEdCurrentHoverBadge) {
@@ -5293,18 +5857,41 @@ def _do_editor_init(editor: Editor):
                         clearTimeout(window._ednHideTimer);
                         window._ednHideTimer = null;
                     }
-                    if (window._ednHoverTimer) clearTimeout(window._ednHoverTimer);
+                    _clearEdnHoverTimer();
                     _triggerEdnAltPreview(_ednEdCurrentHoverBadge);
                 }
             } else if (e.key === 'Escape') {
-                var box = document.getElementById("edn-preview-box");
-                if (box && box.style.display !== "none") {
+                if (isBoxVisible) {
                     e.preventDefault();
                     e.stopPropagation();
+                    e.stopImmediatePropagation();
+                    _hideEdnEditorPreview();
+                }
+            } else if (isBoxVisible && e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || (e.key && e.key.toLowerCase() === 'z'))) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation();
+                if (!_navigateEdnPreviewBack()) {
                     _hideEdnEditorPreview();
                 }
             }
         }, true);
+
+        function _onPreviewBackMouseEvent(e) {
+            if (e.button !== 3) return;
+            var box = document.getElementById("edn-preview-box");
+            if (!box || box.style.display === "none") return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            var now = Date.now();
+            if (now - _ednEdLastBackBtnTime > 120) {
+                _ednEdLastBackBtnTime = now;
+                _navigateEdnPreviewBack();
+            }
+        }
+        document.addEventListener('mouseup', _onPreviewBackMouseEvent, true);
+        document.addEventListener('auxclick', _onPreviewBackMouseEvent, true);
 
         // 4. Fermeture instantanée sur simple clic en dehors
         document.addEventListener('pointerdown', function(e) {
@@ -5312,14 +5899,7 @@ def _do_editor_init(editor: Editor):
             if (!box || box.style.display === "none") return;
 
             // Si le clic est dans la bulle d'aperçu, ne pas fermer
-            if (e.composedPath) {
-                var path = e.composedPath();
-                for (var i = 0; i < path.length; i++) {
-                    if (path[i] === box) return;
-                }
-            } else if (box.contains(e.target)) {
-                return;
-            }
+            if (_isEventInPreviewBox(e)) return;
 
             // Simple clic en dehors : fermeture instantanée
             _hideEdnEditorPreview();
@@ -5832,19 +6412,53 @@ def _do_editor_init(editor: Editor):
 
         // --- Patchs anti-focus jump Svelte ---
         function _installSvelteFocusGuards() {{
+            window._ednInFlightSavePromises = window._ednInFlightSavePromises || new Set();
+            window._ednLastFocusoutTime = window._ednLastFocusoutTime || 0;
+            if (!window._ednFocusoutTimeHookInstalled) {{
+                window._ednFocusoutTimeHookInstalled = true;
+                document.addEventListener('focusout', function() {{
+                    window._ednLastFocusoutTime = Date.now();
+                }}, true);
+            }}
+            window._ednPrepareForPythonSave = function() {{
+                var now = Date.now();
+                var recentTyping = (now - (window._ednLastInputTime || 0)) < 1200 ||
+                                   (now - (window._ednLastKeyTime || 0)) < 1200;
+                var inFlightCount = window._ednInFlightSavePromises ? window._ednInFlightSavePromises.size : 0;
+                if (!recentTyping) {{
+                    // Aucune saisie recente : un focusout emis par un clic hors du champ (ex: menu lateral)
+                    // transporte l'ancien etat M(bt) et ne doit jamais ecraser SQLite pendant l'operation Python.
+                    window._ednBlockUpdateNotes = true;
+                    if (window._ednPreSaveLockTimer) clearTimeout(window._ednPreSaveLockTimer);
+                    window._ednPreSaveLockTimer = setTimeout(function() {{
+                        window._ednBlockUpdateNotes = false;
+                    }}, 2500);
+                }}
+                return {{
+                    recentTyping: recentTyping,
+                    inFlightCount: inFlightCount,
+                    sinceFocusout: now - (window._ednLastFocusoutTime || 0)
+                }};
+            }};
+
             // 0. Intercepter window.fetch pour bloquer updateNotes stale pendant les operations EDN
-            // et détecter l'ajout / création d'une nouvelle note (addNote / newNote) dans NewAddCards
+            // et tracer les sauvegardes en vol (decodeIriPaths -> updateNotes)
+            // tout en detectant l'ajout / creation d'une nouvelle note (addNote / newNote) dans NewAddCards
             try {{
                 if (!window._ednOrigFetch && typeof window.fetch === 'function') {{
                     window._ednOrigFetch = window.fetch;
-                    window.fetch = async function(url, options) {{
+                    window.fetch = function(url, options) {{
+                        var isDecode = false;
+                        var isUpdate = false;
                         if (typeof url === 'string') {{
-                            if ((window._ednBlockUpdateNotes || window._ednBlockUpdateNotesLocked) && url.includes('/_anki/updateNotes')) {{
+                            isDecode = url.includes('/_anki/decodeIriPaths');
+                            isUpdate = url.includes('/_anki/updateNotes');
+                            if ((window._ednBlockUpdateNotes || window._ednBlockUpdateNotesLocked) && isUpdate) {{
                                 console.log('[EDN] Suppressed stale updateNotes during EDN programmatic reload or modal');
-                                return new Response(new Uint8Array(0), {{
+                                return Promise.resolve(new Response(new Uint8Array(0), {{
                                     status: 200,
                                     headers: {{ 'Content-Type': 'application/binary' }}
-                                }});
+                                }}));
                             }}
                             if (url.includes('/_anki/addNote') || url.includes('/_anki/newNote')) {{
                                 window._ednLoadingNewNote = true;
@@ -5856,7 +6470,21 @@ def _do_editor_init(editor: Editor):
                                 setTimeout(function() {{ window._ednLoadingNewNote = false; }}, 800);
                             }}
                         }}
-                        return window._ednOrigFetch.apply(this, arguments);
+                        var p = window._ednOrigFetch.apply(this, arguments);
+                        if ((isDecode || isUpdate) && p && typeof p.then === 'function') {{
+                            window._ednInFlightSavePromises.add(p);
+                            var _cleanup = function() {{
+                                if (isDecode) {{
+                                    setTimeout(function() {{
+                                        try {{ window._ednInFlightSavePromises.delete(p); }} catch(_e) {{}}
+                                    }}, 20);
+                                }} else {{
+                                    try {{ window._ednInFlightSavePromises.delete(p); }} catch(_e) {{}}
+                                }}
+                            }};
+                            p.then(_cleanup, _cleanup);
+                        }}
+                        return p;
                     }};
                 }}
             }} catch(e) {{}}
@@ -5993,6 +6621,12 @@ def _do_editor_init(editor: Editor):
                         enumerable: true,
                         get: function() {{
                             return function(idx) {{
+                                if (window._ednProgrammaticReloadActive && typeof window._ednProgrammaticReloadTargetIdx === 'number' && window._ednProgrammaticReloadTargetIdx >= 0) {{
+                                    if (idx !== window._ednProgrammaticReloadTargetIdx) {{
+                                        console.log('[EDN_FOCUS] Redirecting programmatic reload focusField(' + idx + ') -> ' + window._ednProgrammaticReloadTargetIdx);
+                                        return _origFocusField ? _origFocusField.call(this, window._ednProgrammaticReloadTargetIdx) : undefined;
+                                    }}
+                                }}
                                 var isNewLoad = window._ednLoadingNewNote || (Date.now() - (window._ednNewNoteLoadTime || 0) < 800);
                                 if (!isNewLoad && !window._ednProgrammaticReloadActive) {{
                                     var isExplicitNav = (Date.now() - (window._ednLastPointerTime || 0) < 400) ||
@@ -7277,13 +7911,22 @@ class LinkInserter:
     def __init__(self, editor):
         self.editor = editor
         
-    def insert_link(self, items, override_html=None, mirror_requested=False, target_fidx=None, is_first_line=False, replaced_text=None):
+    def insert_link(
+        self,
+        items,
+        override_html=None,
+        mirror_requested=False,
+        target_fidx=None,
+        is_first_line=False,
+        replaced_text=None,
+        replace_existing_title=False,
+    ):
         """Insère les liens de cartes directement dans la note courante.
         Persistance garantie à 100% dans la collection SQLite via col_note.fields[fidx].
         100% rétro-compatible avec Svelte ON (NewEditor) et Svelte OFF (Legacy Editor).
         """
         caller = "LinkInserter:insert_link"
-        _profiler_log("LINK_INSERTER", f"insert_link() CALLED: items_count={len(items)}, target_fidx={target_fidx}, mirror={mirror_requested}, is_first_line={is_first_line}, override_html={'yes' if override_html else 'no'}", caller=caller)
+        _profiler_log("LINK_INSERTER", f"insert_link() CALLED: items_count={len(items)}, target_fidx={target_fidx}, mirror={mirror_requested}, is_first_line={is_first_line}, replace_title={replace_existing_title}, override_html={'yes' if override_html else 'no'}", caller=caller)
         if not self.editor:
             _profiler_log("LINK_INSERTER", "editor is None -> aborted", caller=caller)
             return
@@ -7293,7 +7936,17 @@ class LinkInserter:
         def _do_commit():
             commit_caller = "LinkInserter:_do_commit"
             import traceback
+            import time as _time
+            did_reload = False
             try:
+                try:
+                    self.editor._edn_reloading_until = max(
+                        float(getattr(self.editor, "_edn_reloading_until", 0.0) or 0.0),
+                        _time.time() + 1.5,
+                    )
+                except Exception:
+                    pass
+
                 source_note = _get_editor_note(self.editor)
                 if not source_note:
                     _profiler_log("LINK_INSERTER:_do_commit", "source_note is None -> aborted", caller=commit_caller)
@@ -7339,6 +7992,15 @@ class LinkInserter:
                 if fidx < 0 or fidx >= len(col_note.fields):
                     fidx = len(col_note.fields) - 1
 
+                single_nid_str = str(items[0][0]) if (items and len(items) == 1) else None
+                if replace_existing_title and single_nid_str:
+                    badge_check_pat = _kbd_badge_full_pattern(single_nid_str)
+                    if not re.search(badge_check_pat, col_note.fields[fidx], flags=re.IGNORECASE | re.DOTALL):
+                        for alt_i, alt_val in enumerate(col_note.fields):
+                            if re.search(badge_check_pat, alt_val, flags=re.IGNORECASE | re.DOTALL):
+                                fidx = alt_i
+                                break
+
                 fld_name = col_note.note_type()['flds'][fidx]['name'] if (col_note.note_type() and 'flds' in col_note.note_type() and fidx < len(col_note.note_type()['flds'])) else f"idx_{fidx}"
                 _profiler_log("LINK_INSERTER:_do_commit", f"FIELD RESOLUTION: target_fidx={target_fidx}, currentField={efidx}, last_field={last_fld} -> CHOSEN fidx={fidx} ('{fld_name}') [total_fields={len(col_note.fields)}]", caller=commit_caller)
 
@@ -7362,7 +8024,7 @@ class LinkInserter:
 
                 # Dissoudre les anciens wrappers <kbd> (onclick / sans data-nid) qui entourent le NID brut,
                 # sinon le titre inséré se retrouve imbriqué dans la box cliquable.
-                _snid = str(items[0][0]) if (items and len(items) == 1) else None
+                _snid = single_nid_str
                 if _snid:
                     def _unwrap_legacy_kbd(m):
                         whole_tag = m.group(1)
@@ -7387,11 +8049,13 @@ class LinkInserter:
                 pending_dash_pattern = r'([—–-](?:&nbsp;|\s)*)(?:<br\s*/?>\s*)?$'
                 dash_match = re.search(pending_dash_pattern, cur_val, flags=re.IGNORECASE)
 
-                # Nettoyage si on remplace un NID sélectionné ou en fin de ligne
-                # pour éviter le doublon "Titre — 1691321445398 <kbd>1691321445398</kbd>"
-                single_nid_str = str(items[0][0]) if (items and len(items) == 1) else None
+                replaced_existing = False
+                if replace_existing_title and single_nid_str:
+                    new_val, replaced_existing = replace_existing_badge_title_in_html(cur_val, single_nid_str, html)
 
-                if has_marker:
+                if replaced_existing:
+                    pass
+                elif has_marker:
                     # Emplacement exact du curseur mémorisé : insérer le HTML directement à cette position.
                     # Si le texte sélectionné (mode hyperlien) est juste avant le marker, le retirer pour éviter le doublon.
                     if replaced_text:
@@ -7559,12 +8223,12 @@ class LinkInserter:
 
                 # Rechargement propre de la note dans l'editeur avec synchronisation des stores et focus
                 try:
-                    import time as _time
-                    self.editor._edn_reloading_until = _time.time() + 0.50
+                    self.editor._edn_reloading_until = _time.time() + 1.2
                 except Exception:
                     pass
                 _profiler_log("LINK_INSERTER:_do_commit", f"calling editor_reload_note(keep_focus=True, target_fidx={fidx})", caller=commit_caller)
                 editor_reload_note(self.editor, keep_focus=True, note=col_note, target_fidx=fidx)
+                did_reload = True
                 _profiler_log("LINK_INSERTER:_do_commit", "editor_reload_note call dispatched", caller=commit_caller)
 
                 # Verification post-reload a 600ms pour s'assurer qu'aucun blur n'a ecrase SQLite
@@ -7575,6 +8239,15 @@ class LinkInserter:
                             c_note = mw.col.get_note(nid_to_check)
                             is_intact = (c_note.fields[target_idx] == expected_val) or (expected_val in c_note.fields[target_idx])
                             _profiler_log("LINK_INSERTER:POST_VERIFY", f"SQLITE VERIFY 2 (+600ms post-blur): nid={nid_to_check}, field[{target_idx}] intact={is_intact}, cur_len={len(c_note.fields[target_idx])}", caller="LinkInserter:_verify_later")
+                            if not is_intact:
+                                c_note.fields[target_idx] = expected_val
+                                mw.col.update_note(c_note)
+                                try:
+                                    self.editor.note = c_note
+                                except Exception:
+                                    pass
+                                editor_reload_note(self.editor, keep_focus=False, note=c_note, target_fidx=target_idx)
+                                _profiler_log("LINK_INSERTER:POST_VERIFY", f"SQLITE VERIFY 2 SELF-HEALED: nid={nid_to_check}, field[{target_idx}] len={len(expected_val)}", caller="LinkInserter:_verify_later")
                         except Exception as ex:
                             _profiler_log("LINK_INSERTER:POST_VERIFY", f"SQLITE VERIFY 2 ERROR: {ex}", caller="LinkInserter:_verify_later")
                     QTimer.singleShot(600, _verify_later)
@@ -7590,7 +8263,10 @@ class LinkInserter:
                     _profiler_log("LINK_INSERTER:_do_commit", f"update_assistant error: {e}", caller=commit_caller)
 
                 # Notification utilisateur
-                if len(items) == 1:
+                if replace_existing_title and len(items) == 1:
+                    lbl = items[0][1] if (len(items[0]) > 1 and items[0][1]) else items[0][0]
+                    tooltip(f"Titre mis à jour : {lbl}")
+                elif len(items) == 1:
                     lbl = items[0][1] if (len(items[0]) > 1 and items[0][1]) else items[0][0]
                     tooltip(f"Lien créé : {lbl}")
                 else:
@@ -7611,11 +8287,21 @@ class LinkInserter:
                 _profiler_log("LINK_INSERTER:ERROR", f"CRITICAL Exception in _do_commit: {e}\n{traceback.format_exc()}", caller=commit_caller)
                 log(f"LinkInserter error: {e}")
             finally:
+                if not did_reload:
+                    try:
+                        wv = getattr(self.editor, "web", None)
+                        if wv:
+                            wv.eval("if (!window._ednBlockUpdateNotesLocked) { window._ednBlockUpdateNotes = false; }")
+                    except Exception:
+                        pass
                 LinkInserter.is_inserting = False
 
-        # Sauvegarder d'abord les saisies en cours dans l'editeur avant d'appliquer la mise a jour
-        # (ne pas bloquer updateNotes avant editor_save_now, sinon les saisies en attente sont perdues
-        # et _ednBlockUpdateNotes peut rester bloqué à true si _do_commit avorte).
+        # Sauvegarder d'abord les saisies en cours dans l'editeur avant d'appliquer la mise a jour,
+        # puis verrouiller updateNotes avant _do_commit afin qu'aucun focusout en vol n'ecrase SQLite.
+        try:
+            self.editor._edn_lock_update_after_save = True
+        except Exception:
+            pass
         _profiler_log("LINK_INSERTER", "calling editor_save_now before _do_commit", caller=caller)
         editor_save_now(self.editor, _do_commit, keep_focus=True)
 
@@ -8194,18 +8880,25 @@ class LinkedCardsDialog(QDialog):
     COL_NID = 2
     COL_ACTIONS = 3
 
-    def __init__(self, editor, selected_text=""):
-        parent = editor.parentWindow if hasattr(editor, 'parentWindow') else mw
+    def __init__(self, editor, selected_text="", reviewer_context=None):
+        if editor and hasattr(editor, 'parentWindow'):
+            parent = editor.parentWindow
+        else:
+            parent = mw if isinstance(mw, QWidget) else None
         super().__init__(parent)
         self.editor = editor
-        self.inserter = LinkInserter(editor)
-        self.target_fidx = getattr(editor, 'currentField', None)
-        if self.target_fidx is None:
+        self.reviewer_context = reviewer_context
+        self.inserter = LinkInserter(editor) if editor else None
+        self.target_fidx = getattr(editor, 'currentField', None) if editor else None
+        if self.target_fidx is None and editor is not None:
             self.target_fidx = getattr(editor, 'last_field_index', None)
         self.selected_nid = None
         self.selected_recto = None
         self.selected_text = selected_text  # Texte à afficher dans le badge (mode hyperlien)
-        self.setWindowTitle("Lier les cartes")
+        if self.reviewer_context and self.reviewer_context.get("in_preview"):
+            self.setWindowTitle("Lier les cartes (Aperçu)")
+        else:
+            self.setWindowTitle("Lier les cartes")
         self.setMinimumSize(480, 500)
         self.setModal(False)
         self._preview_stack = []
@@ -8247,6 +8940,11 @@ class LinkedCardsDialog(QDialog):
             app.installEventFilter(self._app_click_filter)
 
         self.setup_ui()
+
+    def _get_source_note(self):
+        if self.reviewer_context:
+            return self.reviewer_context.get("note")
+        return _get_editor_note(self.editor)
 
     def _on_search_text_changed(self, text):
         if better_search_on_text_change is not None:
@@ -8472,7 +9170,10 @@ class LinkedCardsDialog(QDialog):
         self.results_table.setColumnWidth(self.COL_ACTIONS, 80)
         self.results_table.verticalHeader().setVisible(False)
         self.results_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.results_table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
+        if self.reviewer_context:
+            self.results_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        else:
+            self.results_table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         
         btn_layout = QHBoxLayout()
         self.insert_btn = QPushButton("Insérer")
@@ -8968,7 +9669,7 @@ class LinkedCardsDialog(QDialog):
                     return
                 
                 # Extraction sécurisée des données de la note sur le thread principal
-                ed_note = _get_editor_note(self.editor)
+                ed_note = self._get_source_note()
                 current_nid = str(ed_note.id) if ed_note and getattr(ed_note, 'id', None) else None
                 note_fields = list(ed_note.fields) if ed_note else []
                 from .editor_assistant import extract_nids_from_fields
@@ -9041,7 +9742,7 @@ class LinkedCardsDialog(QDialog):
         self.results_label.setText("Recherche en cours...")
         
         # Contexte de la note source (Item EDN, Spécialité, Mots-clés)
-        source_note = _get_editor_note(self.editor)
+        source_note = self._get_source_note()
         source_nid = str(source_note.id) if source_note else None
         
         source_item = ""
@@ -9296,7 +9997,7 @@ class LinkedCardsDialog(QDialog):
             self.results_label.setText("Pas de résultats")
             return
 
-        source_note = _get_editor_note(self.editor)
+        source_note = self._get_source_note()
         source_nid = str(source_note.id) if source_note else None
         
         source_item = ""
@@ -10193,6 +10894,16 @@ class LinkedCardsDialog(QDialog):
 
         var _guiHoverTimer = null;
         var _guiLastHoverNid = null;
+        function _isHyperlinkBadge(el) {
+            if (!el) return false;
+            if (el.classList && el.classList.contains('edn-link-text')) return true;
+            var nidEl = el.querySelector && el.querySelector('.edn-nid');
+            if (nidEl) {
+                var st = (nidEl.getAttribute('style') || '').replace(/\s+/g, '').toLowerCase();
+                if (st.indexOf('display:none') !== -1) return true;
+            }
+            return false;
+        }
         window._guiPopupTime = Date.now();
 
         document.addEventListener("mouseover", function(e) {
@@ -10201,7 +10912,9 @@ class LinkedCardsDialog(QDialog):
                     return;
                 }
                 var nid = _gn(e.target);
-                e.target.style.outline = '2px solid #007acc';
+                if (!_isHyperlinkBadge(e.target)) {
+                    e.target.style.outline = '2px solid #007acc';
+                }
                 if (nid === _guiLastHoverNid) return;
                 if (_guiHoverTimer) { clearTimeout(_guiHoverTimer); _guiHoverTimer = null; }
                 _guiHoverTimer = setTimeout(function() {
@@ -10374,10 +11087,12 @@ class LinkedCardsDialog(QDialog):
                 if (nextIdx >= badges.length) nextIdx = 0;
                 var newSel = badges[nextIdx];
                 if (newSel) {
-                    newSel.style.outline = '2px solid #3b82f6';
-                    newSel.style.outlineOffset = '1px';
-                    newSel.style.boxShadow = '0 0 8px rgba(59, 130, 246, 0.5)';
-                    newSel.style.transform = 'scale(1.05)';
+                    if (!_isHyperlinkBadge(newSel)) {
+                        newSel.style.outline = '2px solid #3b82f6';
+                        newSel.style.outlineOffset = '1px';
+                        newSel.style.boxShadow = '0 0 8px rgba(59, 130, 246, 0.5)';
+                        newSel.style.transform = 'scale(1.05)';
+                    }
                     newSel.classList.add('edn-selected-badge');
                     newSel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
                 }
@@ -10395,10 +11110,12 @@ class LinkedCardsDialog(QDialog):
                 if (nextIdx < 0) nextIdx = badges.length - 1;
                 var newSel = badges[nextIdx];
                 if (newSel) {
-                    newSel.style.outline = '2px solid #3b82f6';
-                    newSel.style.outlineOffset = '1px';
-                    newSel.style.boxShadow = '0 0 8px rgba(59, 130, 246, 0.5)';
-                    newSel.style.transform = 'scale(1.05)';
+                    if (!_isHyperlinkBadge(newSel)) {
+                        newSel.style.outline = '2px solid #3b82f6';
+                        newSel.style.outlineOffset = '1px';
+                        newSel.style.boxShadow = '0 0 8px rgba(59, 130, 246, 0.5)';
+                        newSel.style.transform = 'scale(1.05)';
+                    }
                     newSel.classList.add('edn-selected-badge');
                     newSel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
                 }
@@ -10618,7 +11335,7 @@ class LinkedCardsDialog(QDialog):
             + scoped_css
             + night_script
             + main_script
-            + f'<div class="card" id="edn_card_container">{card_content}</div>'
+            + f'<div class="card edn-preview-isolated" id="edn_card_container">{card_content}</div>'
             + init_style_call
         )
         return full_html
@@ -11020,11 +11737,30 @@ class LinkedCardsDialog(QDialog):
             
         if not items_raw:
             return
-        
+
+        mirror_req = getattr(self, 'mirror_cb', None) and self.mirror_cb.isChecked()
+
+        # Mode hyperlien direct depuis le Reviewer (sans éditeur ouvert)
+        if self.reviewer_context:
+            if len(items_raw) != 1:
+                tooltip("En mode hyperlien, sélectionnez une seule carte cible.")
+                return
+            self._is_inserting = True
+            self.hide()
+            target_nid = items_raw[0][0]
+            _profiler_log("GUI:INSERT_SELECTED", f"Reviewer hyperlink mode triggered: nid={target_nid}, text={self.selected_text!r}, mirror_req={mirror_req}", caller="LinkedCardsDialog:insert_selected")
+            from aqt.qt import QTimer
+            def _insert_rev_hl():
+                try:
+                    _insert_reviewer_hyperlink(self.reviewer_context, target_nid, mirror_requested=mirror_req)
+                finally:
+                    self.close()
+            QTimer.singleShot(0, _insert_rev_hl)
+            return
+
         self._is_inserting = True
         self.hide()
-        
-        mirror_req = getattr(self, 'mirror_cb', None) and self.mirror_cb.isChecked()
+
         _profiler_log("GUI:INSERT_SELECTED", f"User validated insertion: items_raw={items_raw}, selected_text={self.selected_text!r}, mirror_req={mirror_req}, dialog.target_fidx={self.target_fidx}", caller="LinkedCardsDialog:insert_selected")
         
         # Mode hyperlien : autorisé UNIQUEMENT si une seule carte est sélectionnée
@@ -11476,25 +12212,324 @@ def open_search_dialog(editor, selected_text=""):
     _active_dialog.show()
     _active_dialog.activateWindow()
 
+def _insert_reviewer_hyperlink(reviewer_context: dict, target_nid: Any, mirror_requested: bool = False):
+    """Remplace le texte sélectionné dans la note du Reviewer par un badge hyperlien et rafraîchit la carte."""
+    if not reviewer_context or not getattr(mw, "col", None):
+        return
+
+    src_note = reviewer_context.get("note")
+    selected_text = reviewer_context.get("selected_text") or ""
+    prefix = reviewer_context.get("prefix") or ""
+    suffix = reviewer_context.get("suffix") or ""
+
+    if not src_note or not getattr(src_note, "id", None) or not selected_text:
+        return
+
+    try:
+        note = mw.col.get_note(int(src_note.id))
+    except Exception:
+        note = src_note
+
+    if not note or not getattr(note, "fields", None):
+        return
+
+    badge_html = make_clickable_card_badge(str(target_nid), custom_text=selected_text)
+    ok, _fidx, err_msg = replace_text_with_hyperlink_in_fields(
+        note.fields,
+        str(target_nid),
+        selected_text,
+        badge_html,
+        prefix=prefix,
+        suffix=suffix,
+    )
+    if not ok:
+        tooltip(err_msg)
+        return
+
+    try:
+        mw.col.update_note(note)
+    except Exception as e:
+        log_error(f"Error updating note in _insert_reviewer_hyperlink: {e}")
+        tooltip(f"Erreur lors de la mise à jour de la note : {e}")
+        return
+
+    try:
+        from .editor_assistant import clear_assistant_preview_cache
+        clear_assistant_preview_cache(str(note.id))
+    except Exception:
+        pass
+
+    try:
+        clear_hover_preview_cache(note.id)
+        preview_nid_ctx = str(reviewer_context.get("preview_nid") or "").strip()
+        if preview_nid_ctx and preview_nid_ctx != str(note.id):
+            clear_hover_preview_cache(preview_nid_ctx)
+    except Exception:
+        pass
+
+    def _refresh_reviewer_view(scroll_y=0):
+        try:
+            rev = getattr(mw, "reviewer", None)
+            if (
+                getattr(mw, "state", None) == "review"
+                and rev
+                and getattr(rev, "card", None)
+                and rev.card.nid == note.id
+            ):
+                rev.card._note = None
+                rev.card.load()
+                if hasattr(rev, "_redraw_current_card"):
+                    rev._redraw_current_card()
+                elif getattr(rev, "state", None) == "answer" and hasattr(rev, "_showAnswer"):
+                    rev._showAnswer()
+                elif hasattr(rev, "_showQuestion"):
+                    rev._showQuestion()
+
+                try:
+                    y_val = int(float(scroll_y or 0))
+                except Exception:
+                    y_val = 0
+                if y_val > 0 and getattr(rev, "web", None):
+                    QTimer.singleShot(
+                        80,
+                        lambda y=y_val, r=rev: r.web.eval(f"window.scrollTo(0, {y});")
+                        if getattr(mw, "state", None) == "review"
+                        and getattr(mw, "reviewer", None) is r
+                        and getattr(r, "web", None)
+                        else None,
+                    )
+        except Exception as e:
+            log(f"Error refreshing reviewer after hyperlink insert: {e}")
+
+    rev = getattr(mw, "reviewer", None)
+    if (
+        getattr(mw, "state", None) == "review"
+        and rev
+        and getattr(rev, "card", None)
+        and rev.card.nid == note.id
+    ):
+        if getattr(rev, "web", None):
+            try:
+                rev.web.evalWithCallback("window.scrollY || 0", _refresh_reviewer_view)
+            except Exception:
+                _refresh_reviewer_view(0)
+        else:
+            _refresh_reviewer_view(0)
+
+    if reviewer_context.get("in_preview"):
+        tooltip(f"Hyperlien '{selected_text}' -> carte {target_nid} (carte en aperçu {note.id})")
+    else:
+        tooltip(f"Hyperlien '{selected_text}' -> carte {target_nid}")
+
+    if mirror_requested:
+        _proposal_queue.add(
+            lambda on_done, n=note, tn=str(target_nid): _propose_mirror_links_group(
+                None, n, [(tn, None)], on_done
+            )
+        )
+
+
+def open_search_dialog_for_reviewer(
+    note,
+    card,
+    selected_text: str,
+    prefix: str = "",
+    suffix: str = "",
+    in_preview: bool = False,
+    preview_nid: str = "",
+):
+    """Ouvre le GUI Lier les cartes en mode hyperlien directement depuis le Reviewer."""
+    global _active_dialog
+    if not note or not selected_text:
+        return
+    try:
+        if _is_active_dialog_alive():
+            _active_dialog.close()
+    except Exception:
+        pass
+
+    reviewer_ctx = {
+        "note": note,
+        "card": card,
+        "selected_text": selected_text,
+        "prefix": prefix,
+        "suffix": suffix,
+        "in_preview": bool(in_preview),
+        "preview_nid": str(preview_nid or ""),
+    }
+    _active_dialog = LinkedCardsDialog(
+        None, selected_text=selected_text, reviewer_context=reviewer_ctx
+    )
+    try:
+        screen = QApplication.primaryScreen().availableGeometry()
+        _active_dialog.setGeometry(
+            screen.x(), screen.y(), screen.width() // 2, screen.height() - 80
+        )
+    except Exception:
+        pass
+    _active_dialog.show()
+    _active_dialog.activateWindow()
+
+
+def _open_search_dialog_from_reviewer():
+    """Récupère la sélection active dans le Reviewer, pré-valide son emplacement et ouvre le GUI."""
+    if (
+        getattr(mw, "state", None) != "review"
+        or not getattr(mw, "reviewer", None)
+        or not getattr(mw.reviewer, "card", None)
+        or not getattr(mw.reviewer, "web", None)
+    ):
+        tooltip("Aucune carte en cours de révision.")
+        return
+
+    card = mw.reviewer.card
+
+    def _on_selection(raw_json):
+        import json
+
+        data = {}
+        try:
+            if isinstance(raw_json, str):
+                data = json.loads(raw_json)
+            elif isinstance(raw_json, dict):
+                data = raw_json
+        except Exception:
+            data = {}
+
+        if data.get("crossBoundary"):
+            tooltip("La sélection traverse la frontière entre l'aperçu et la carte principale.")
+            return
+
+        if data.get("insideBadge"):
+            tooltip(format_reviewer_hyperlink_error("inside_badge"))
+            return
+
+        text = (data.get("text") or "").strip()
+        if not text:
+            tooltip("Sélectionnez d'abord un texte sur la carte pour créer un hyperlien.")
+            return
+
+        prefix = data.get("prefix") or ""
+        suffix = data.get("suffix") or ""
+        in_preview = bool(data.get("inPreview"))
+        preview_nid_raw = str(data.get("previewNid") or "").strip()
+
+        if in_preview:
+            if not preview_nid_raw:
+                tooltip("Impossible d'identifier la carte affichée en aperçu.")
+                return
+            note = None
+            try:
+                pid = int(preview_nid_raw)
+                try:
+                    note = mw.col.get_note(pid) if getattr(mw, "col", None) else None
+                except Exception:
+                    note = None
+                if note is None and getattr(mw, "col", None):
+                    try:
+                        p_card = mw.col.get_card(pid)
+                        if p_card:
+                            note = p_card.note()
+                    except Exception:
+                        note = None
+            except Exception:
+                note = None
+
+            if not note or not getattr(note, "fields", None):
+                tooltip("Impossible de charger la note affichée en aperçu.")
+                return
+            target_card = None
+        else:
+            try:
+                note = mw.col.get_note(card.nid) if getattr(mw, "col", None) else card.note()
+            except Exception:
+                try:
+                    note = card.note()
+                except Exception:
+                    note = None
+
+            if not note or not getattr(note, "fields", None):
+                tooltip("Impossible de charger la note courante.")
+                return
+            target_card = card
+
+        match = find_text_span_in_note_fields(
+            note.fields, text, prefix=prefix, suffix=suffix
+        )
+        if not match or "error" in match:
+            reason = (match or {}).get("error", "not_found")
+            tooltip(format_reviewer_hyperlink_error(reason))
+            return
+
+        open_search_dialog_for_reviewer(
+            note,
+            target_card,
+            text,
+            prefix=prefix,
+            suffix=suffix,
+            in_preview=in_preview,
+            preview_nid=preview_nid_raw,
+        )
+
+    try:
+        mw.reviewer.web.evalWithCallback(extract_reviewer_selection_js(), _on_selection)
+    except Exception as e:
+        log(f"Error extracting selection from reviewer: {e}")
+        tooltip("Impossible de lire la sélection dans le lecteur de cartes.")
+
+
 def open_search_dialog_from_menu():
+    active_win = (
+        mw.app.activeWindow()
+        if (hasattr(mw, "app") and hasattr(mw.app, "activeWindow"))
+        else None
+    )
+
+    # 1. Priorité au Reviewer si la fenêtre principale est active en cours de révision
+    if (
+        active_win is mw
+        and getattr(mw, "state", None) == "review"
+        and getattr(mw, "reviewer", None)
+        and getattr(mw.reviewer, "card", None)
+        and getattr(mw.reviewer, "web", None)
+    ):
+        _open_search_dialog_from_reviewer()
+        return
+
+    # 2. Fenêtre active contenant un éditeur (Browser, AddCards, EditCurrent)
+    if active_win and hasattr(active_win, "editor") and active_win.editor:
+        handle_editor_button(active_win.editor)
+        return
+
+    # 3. Fallback sur l'éditeur actif ou celui du Browser
     from .editor_assistant import get_active_editor
+
     editor = get_active_editor()
     if not editor:
-        active_win = mw.app.activeWindow() if (hasattr(mw, 'app') and hasattr(mw.app, 'activeWindow')) else None
-        if active_win and hasattr(active_win, 'editor') and active_win.editor:
-            editor = active_win.editor
-    if not editor:
         from aqt import dialogs
+
         b_entry = dialogs._dialogs.get("Browser")
         if isinstance(b_entry, (list, tuple)) and len(b_entry) > 1 and b_entry[1]:
             b = b_entry[1]
-            if hasattr(b, 'editor') and b.editor:
+            if hasattr(b, "editor") and b.editor:
                 editor = b.editor
     if editor:
         handle_editor_button(editor)
-    else:
-        from aqt.utils import tooltip
-        tooltip("Aucun éditeur actif. Ouvrez d'abord une carte en édition.")
+        return
+
+    # 4. Fallback Reviewer même si active_win est indéterminé
+    if (
+        getattr(mw, "state", None) == "review"
+        and getattr(mw, "reviewer", None)
+        and getattr(mw.reviewer, "card", None)
+        and getattr(mw.reviewer, "web", None)
+    ):
+        _open_search_dialog_from_reviewer()
+        return
+
+    tooltip(
+        "Aucun éditeur actif. Ouvrez d'abord une carte en édition ou sélectionnez du texte en révision."
+    )
 
 _last_copy_nid_timestamp = 0.0
 
@@ -12654,6 +13689,17 @@ def on_webview_will_show_context_menu(webview, menu) -> None:
 
     if not nid:
         return
+
+    if webview and hasattr(webview, "eval") and getattr(webview.__class__, "__name__", "") == "EditorWebView":
+        try:
+            def _reset_editor_ctx_flag(wv=webview):
+                try:
+                    wv.eval("window._ednContextMenuActive = false;")
+                except Exception:
+                    pass
+            menu.aboutToHide.connect(lambda: QTimer.singleShot(300, _reset_editor_ctx_flag))
+        except Exception:
+            pass
         
     if not is_assistant:
         menu.addSeparator()
