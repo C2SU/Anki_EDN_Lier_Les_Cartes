@@ -3520,13 +3520,10 @@ def handle_assistant_message(handled, message, context):
                     print("Error finding source field name:", fe)
                     
                 target_fidx = _find_field_by_name_or_default(target_note, source_field_name) if target_note else len(target_note.fields) - 1
-                
-                current_val = target_note.fields[target_fidx].strip()
-                if not current_val or current_val == "<br>":
-                    new_val = badge_html
-                else:
-                    new_val = current_val + "<br>" + badge_html
-                
+
+                from .linked_cards import append_card_link_to_field_html
+                new_val = append_card_link_to_field_html(target_note.fields[target_fidx], badge_html)
+
                 target_note.fields[target_fidx] = new_val
                 mw.col.update_note(target_note)
             

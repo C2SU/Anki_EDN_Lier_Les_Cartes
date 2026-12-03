@@ -624,3 +624,286 @@ def test_linked_cards_dialog_preview_mode_title_and_source_note(monkeypatch):
         assert dlg._get_source_note() is preview_note
     finally:
         dlg.close()
+
+
+def test_link_card_from_gui_preview_uses_editor_hyperlink_mode(monkeypatch):
+    _ensure_anki_stubs()
+    import Anki_EDN_Lier_les_cartes.linked_cards as lc
+    import aqt.qt as aqt_qt
+
+    _ensure_qt_app()
+    monkeypatch.setattr(lc, "_is_night_mode", lambda: False)
+    monkeypatch.setattr(lc.LinkedCardsDialog, "do_search", lambda self, q="": None)
+    monkeypatch.setattr(lc.LinkedCardsDialog, "_init_preview_dlg", lambda self: None)
+    monkeypatch.setattr(lc, "_get_recto_for_nid", lambda nid: "Facteurs de risque cardiovasculaire")
+    monkeypatch.setattr(aqt_qt.QTimer, "singleShot", lambda _ms, fn: fn())
+
+    note_mock = MagicMock()
+    note_mock.id = 1641650442587
+    editor_mock = MagicMock()
+    editor_mock.parentWindow = None
+    editor_mock.note = note_mock
+    editor_mock.currentField = 1
+    editor_mock.web = MagicMock()
+
+    dlg = lc.LinkedCardsDialog(editor_mock, selected_text="FdRCV")
+    dlg.target_fidx = 1
+    dlg._preview_web = object()
+    monkeypatch.setattr(lc, "_active_dialog", dlg)
+
+    hl_calls = []
+    link_calls = []
+    monkeypatch.setattr(
+        dlg.inserter,
+        "insert_link_with_text",
+        lambda nid, text, mirror_requested=False, target_fidx=None, is_first_line=False: hl_calls.append(
+            (nid, text, mirror_requested, target_fidx)
+        ),
+    )
+    monkeypatch.setattr(
+        dlg.inserter,
+        "insert_link",
+        lambda *args, **kwargs: link_calls.append((args, kwargs)),
+    )
+
+    try:
+        lc.link_card_to_active_editor("1624711331029", webview=dlg._preview_web)
+        expected_mirror = bool(dlg.mirror_cb.isChecked())
+        assert hl_calls == [("1624711331029", "FdRCV", expected_mirror, 1)]
+        assert link_calls == []
+        assert not editor_mock.web.evalWithCallback.called
+    finally:
+        dlg.close()
+
+
+def test_link_card_from_gui_preview_uses_reviewer_hyperlink_mode(monkeypatch):
+    _ensure_anki_stubs()
+    import Anki_EDN_Lier_les_cartes.linked_cards as lc
+    import Anki_EDN_Lier_les_cartes.editor_assistant as ea
+    import aqt.qt as aqt_qt
+
+    _ensure_qt_app()
+    monkeypatch.setattr(lc, "_is_night_mode", lambda: False)
+    monkeypatch.setattr(lc.LinkedCardsDialog, "do_search", lambda self, q="": None)
+    monkeypatch.setattr(lc.LinkedCardsDialog, "_init_preview_dlg", lambda self: None)
+    monkeypatch.setattr(lc, "_get_recto_for_nid", lambda nid: "Cystinurie")
+    monkeypatch.setattr(ea, "get_active_editor", lambda wv=None: None)
+    monkeypatch.setattr(aqt_qt.QTimer, "singleShot", lambda _ms, fn: fn())
+
+    preview_note = MagicMock()
+    preview_note.id = 1641569914601
+    ctx = {
+        "note": preview_note,
+        "card": None,
+        "selected_text": "Méthionine",
+        "prefix": "",
+        "suffix": "",
+        "in_preview": True,
+        "preview_nid": "1641569914601",
+    }
+
+    called = []
+    monkeypatch.setattr(
+        lc,
+        "_insert_reviewer_hyperlink",
+        lambda c, target_nid, mirror_requested=False: called.append((c, target_nid, mirror_requested)),
+    )
+
+    dlg = lc.LinkedCardsDialog(None, selected_text="Méthionine", reviewer_context=ctx)
+    dlg._preview_web = object()
+    monkeypatch.setattr(lc, "_active_dialog", dlg)
+
+    try:
+        assert lc._can_link_from_preview(dlg._preview_web) is True
+        lc.link_card_to_active_editor("1700000000999", webview=dlg._preview_web)
+        expected_mirror = bool(dlg.mirror_cb.isChecked())
+        assert called == [(ctx, "1700000000999", expected_mirror)]
+    finally:
+        dlg.close()
+
+
+def test_link_card_from_gui_preview_blocks_self_link(monkeypatch):
+    _ensure_anki_stubs()
+    import Anki_EDN_Lier_les_cartes.linked_cards as lc
+
+    _ensure_qt_app()
+    monkeypatch.setattr(lc, "_is_night_mode", lambda: False)
+    monkeypatch.setattr(lc.LinkedCardsDialog, "do_search", lambda self, q="": None)
+    monkeypatch.setattr(lc.LinkedCardsDialog, "_init_preview_dlg", lambda self: None)
+
+    tooltips = []
+    monkeypatch.setattr(lc, "tooltip", lambda msg, *args, **kwargs: tooltips.append(msg))
+
+    note_mock = MagicMock()
+    note_mock.id = 1641650442587
+    editor_mock = MagicMock()
+    editor_mock.parentWindow = None
+    editor_mock.note = note_mock
+    editor_mock.currentField = 1
+
+    dlg = lc.LinkedCardsDialog(editor_mock, selected_text="FdRCV")
+    dlg._preview_web = object()
+    monkeypatch.setattr(lc, "_active_dialog", dlg)
+
+    hl_calls = []
+    monkeypatch.setattr(
+        dlg.inserter,
+        "insert_link_with_text",
+        lambda *args, **kwargs: hl_calls.append(args),
+    )
+
+    try:
+        lc.link_card_to_active_editor("1641650442587", webview=dlg._preview_web)
+        assert hl_calls == []
+        assert any("elle-même" in t for t in tooltips)
+    finally:
+        dlg.close()
+
+
+def test_is_gui_preview_webview_ignores_other_webviews(monkeypatch):
+    _ensure_anki_stubs()
+    import Anki_EDN_Lier_les_cartes.linked_cards as lc
+
+    _ensure_qt_app()
+    monkeypatch.setattr(lc, "_is_night_mode", lambda: False)
+    monkeypatch.setattr(lc.LinkedCardsDialog, "do_search", lambda self, q="": None)
+    monkeypatch.setattr(lc.LinkedCardsDialog, "_init_preview_dlg", lambda self: None)
+
+    editor_mock = MagicMock()
+    editor_mock.parentWindow = None
+    dlg = lc.LinkedCardsDialog(editor_mock, selected_text="FdRCV")
+    dlg._preview_web = object()
+    monkeypatch.setattr(lc, "_active_dialog", dlg)
+
+    try:
+        assert lc._is_gui_preview_webview(object()) is False
+        assert lc._is_gui_preview_webview(dlg._preview_web) is True
+        assert lc._is_gui_preview_webview(None, source="gui_preview") is True
+    finally:
+        dlg.close()
+
+
+def test_reviewer_context_menu_with_selection_proposes_hyperlink(monkeypatch):
+    _ensure_anki_stubs()
+    _ensure_qt_app()
+    from PyQt6 import QtWidgets
+    import Anki_EDN_Lier_les_cartes.linked_cards as lc
+
+    webview = MagicMock()
+    webview.selectedText.return_value = "Insuffisance cardiaque"
+    webview.window.return_value = MagicMock()
+
+    monkeypatch.setattr(lc, "_last_right_clicked_nid", None)
+    monkeypatch.setattr(lc, "_last_right_clicked_default_text", "")
+    monkeypatch.setattr(lc, "_last_right_clicked_source", None)
+    monkeypatch.setattr(lc, "_right_clicked_on_preview_page", False)
+
+    monkeypatch.setattr(lc.mw, "state", "review", raising=False)
+    monkeypatch.setattr(lc.mw.reviewer, "card", MagicMock(), raising=False)
+    monkeypatch.setattr(lc.mw.reviewer, "web", webview, raising=False)
+
+    hyperlink_calls = []
+    tag_calls = []
+    monkeypatch.setattr(lc, "_open_search_dialog_from_reviewer", lambda: hyperlink_calls.append(True))
+    monkeypatch.setattr(lc, "_open_quick_tag_from_reviewer", lambda: tag_calls.append(True))
+
+    menu = QtWidgets.QMenu()
+    lc.on_webview_will_show_context_menu(webview, menu)
+
+    labels = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert "Lier une carte en hyperlien" in labels
+    assert "Ajouter un tag" not in labels
+
+    target_action = next(a for a in menu.actions() if a.text() == "Lier une carte en hyperlien")
+    target_action.trigger()
+    assert hyperlink_calls == [True]
+    assert tag_calls == []
+
+
+def test_reviewer_context_menu_without_selection_proposes_add_tag(monkeypatch):
+    _ensure_anki_stubs()
+    _ensure_qt_app()
+    from PyQt6 import QtWidgets
+    import Anki_EDN_Lier_les_cartes.linked_cards as lc
+
+    webview = MagicMock()
+    webview.selectedText.return_value = "   "
+    webview.window.return_value = MagicMock()
+
+    monkeypatch.setattr(lc, "_last_right_clicked_nid", None)
+    monkeypatch.setattr(lc, "_last_right_clicked_default_text", "")
+    monkeypatch.setattr(lc, "_last_right_clicked_source", None)
+    monkeypatch.setattr(lc, "_right_clicked_on_preview_page", False)
+
+    monkeypatch.setattr(lc.mw, "state", "review", raising=False)
+    monkeypatch.setattr(lc.mw.reviewer, "card", MagicMock(), raising=False)
+    monkeypatch.setattr(lc.mw.reviewer, "web", webview, raising=False)
+
+    hyperlink_calls = []
+    tag_calls = []
+    monkeypatch.setattr(lc, "_open_search_dialog_from_reviewer", lambda: hyperlink_calls.append(True))
+    monkeypatch.setattr(lc, "_open_quick_tag_from_reviewer", lambda: tag_calls.append(True))
+
+    menu = QtWidgets.QMenu()
+    lc.on_webview_will_show_context_menu(webview, menu)
+
+    labels = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert "Ajouter un tag" in labels
+    assert "Lier une carte en hyperlien" not in labels
+
+    target_action = next(a for a in menu.actions() if a.text() == "Ajouter un tag")
+    target_action.trigger()
+    assert tag_calls == [True]
+    assert hyperlink_calls == []
+
+
+def test_reviewer_context_menu_ignores_non_reviewer_webview(monkeypatch):
+    _ensure_anki_stubs()
+    _ensure_qt_app()
+    from PyQt6 import QtWidgets
+    import Anki_EDN_Lier_les_cartes.linked_cards as lc
+
+    other_webview = MagicMock()
+    other_webview.selectedText.return_value = "Texte"
+    other_webview.window.return_value = MagicMock()
+
+    monkeypatch.setattr(lc, "_last_right_clicked_nid", None)
+    monkeypatch.setattr(lc, "_last_right_clicked_default_text", "")
+    monkeypatch.setattr(lc, "_last_right_clicked_source", None)
+    monkeypatch.setattr(lc, "_right_clicked_on_preview_page", False)
+
+    monkeypatch.setattr(lc.mw, "state", "review", raising=False)
+    monkeypatch.setattr(lc.mw.reviewer, "card", MagicMock(), raising=False)
+    monkeypatch.setattr(lc.mw.reviewer, "web", MagicMock(), raising=False)
+
+    menu = QtWidgets.QMenu()
+    lc.on_webview_will_show_context_menu(other_webview, menu)
+    assert menu.actions() == []
+
+
+def test_reviewer_context_menu_on_badge_keeps_badge_actions_without_add_tag(monkeypatch):
+    _ensure_anki_stubs()
+    _ensure_qt_app()
+    from PyQt6 import QtWidgets
+    import Anki_EDN_Lier_les_cartes.linked_cards as lc
+
+    webview = MagicMock()
+    webview.selectedText.return_value = ""
+    webview.window.return_value = MagicMock()
+
+    monkeypatch.setattr(lc, "_last_right_clicked_nid", "1700000000123")
+    monkeypatch.setattr(lc, "_last_right_clicked_default_text", "")
+    monkeypatch.setattr(lc, "_last_right_clicked_source", None)
+    monkeypatch.setattr(lc, "_right_clicked_on_preview_page", False)
+
+    monkeypatch.setattr(lc.mw, "state", "review", raising=False)
+    monkeypatch.setattr(lc.mw.reviewer, "card", MagicMock(), raising=False)
+    monkeypatch.setattr(lc.mw.reviewer, "web", webview, raising=False)
+
+    menu = QtWidgets.QMenu()
+    lc.on_webview_will_show_context_menu(webview, menu)
+
+    labels = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert "Ouvrir dans l'explorateur" in labels
+    assert "Ajouter un tag" not in labels
+    assert "Lier une carte en hyperlien" not in labels

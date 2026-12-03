@@ -1,104 +1,92 @@
-<h1>Anki EDN - Lier les Cartes</h1>
+<h1>Anki EDN — Lier les Cartes &amp; Quick Tagger</h1>
 
-<p style="font-size: 15px; color: #334155; line-height: 1.6;">
-  <b>Interconnectez vos connaissances medicales et naviguez instantanement entre vos cartes.</b><br>
-  Cet add-on permet d'inserer des liens bidirectionnels intelligents entre vos cartes Anki et d'afficher un apercu complet au survol de la souris sans jamais interrompre votre session de revision.
-</p>
+<p><b>Interconnectez vos connaissances médicales, prévisualisez vos fiches au survol et ajoutez des étiquettes à la volée sans interrompre vos révisions.</b></p>
 
-<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;">
+<hr>
 
-<h2>Demarrage Rapide en 3 Etapes</h2>
+<h2>Démarrage rapide en 30 secondes</h2>
+<ol>
+  <li><b>Créer un lien (Éditeur)</b> : placez le curseur dans un champ (ex. <code>Cartes liées</code>), tapez <code>nid:</code> ou appuyez sur <code>Ctrl + Alt + L</code>, puis double-cliquez sur la carte cible.</li>
+  <li><b>Explorer en révision</b> : survolez un lien <code>&lt;kbd&gt;</code> avec la souris (ou appuyez sur <code>P</code>) pour afficher sa miniature flottante sans quitter votre carte.</li>
+  <li><b>Étiqueter à la volée</b> : appuyez sur <code>T</code> pendant une révision pour ajouter ou retirer des tags avec suggestions intelligentes.</li>
+</ol>
 
-<table style="width: 100%; border-collapse: separate; border-spacing: 10px; margin: 15px 0;">
-  <tr>
-    <td style="width: 33%; vertical-align: top; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px;">
-      <div style="font-size: 11px; font-weight: 700; color: #2563eb; margin-bottom: 4px;">ETAPE 1</div>
-      <div style="font-weight: 700; font-size: 13px; color: #0f172a; margin-bottom: 6px;">Declenchez la Recherche</div>
-      <div style="font-size: 12px; color: #475569; line-height: 1.4;">Dans l'editeur de carte, cliquez sur le bouton <b>Lier</b>, appuyez sur <code>Ctrl+Alt+L</code>, ou tapez simplement <code>nid:</code>.</div>
-    </td>
-    <td style="width: 33%; vertical-align: top; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px;">
-      <div style="font-size: 11px; font-weight: 700; color: #2563eb; margin-bottom: 4px;">ETAPE 2</div>
-      <div style="font-weight: 700; font-size: 13px; color: #0f172a; margin-bottom: 6px;">Selectionnez la Cible</div>
-      <div style="font-size: 12px; color: #475569; line-height: 1.4;">Tapez vos mots-cles dans la boite de recherche avec filtrage direct par paquet, puis double-cliquez pour inserer le lien.</div>
-    </td>
-    <td style="width: 33%; vertical-align: top; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px;">
-      <div style="font-size: 11px; font-weight: 700; color: #2563eb; margin-bottom: 4px;">ETAPE 3</div>
-      <div style="font-weight: 700; font-size: 13px; color: #0f172a; margin-bottom: 6px;">Survolez en Revision</div>
-      <div style="font-size: 12px; color: #475569; line-height: 1.4;">En cours d'etude, survolez l'hyperlien pour inspecter la fiche liee en miniature, ou cliquez pour l'ouvrir dans une fenetre separee.</div>
-    </td>
-  </tr>
-</table>
+<hr>
 
-<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;">
+<h2>Toutes les fonctionnalités (guide complet)</h2>
 
-<h2>Fonctionnalites Cles</h2>
+<h3>1. Création et gestion des liens dans l'éditeur</h3>
 <ul>
-  <li><b>Apercu interactif au survol</b> : Affiche une miniature flottante de la note cible lors du passage du curseur sur le lien (en revision, ou via <code>Alt + survol</code> dans l'editeur), avec navigation en chaine entre cartes liees directement au curseur et retour arriere (<code>Alt + Fleche gauche</code>, <code>Alt + Z</code> ou bouton precedent de la souris).</li>
-  <li><b>Description contextuelle intelligente</b> : Extrait automatiquement l'intitule de la clause pertinente (champ C2 prioritaire pour les cartes EDN) et formate le texte du lien selon l'orientation clinique (Diagnostic, Signes, Traitement). Rappuyer sur <code>Ctrl+Alt+L</code> sur un badge <code>&lt;kbd&gt;</code> deja formate remplace son titre par le recto complet de la carte liee.</li>
-  <li><b>Recherche filtree &amp; multi-fenetres</b> : Module de recherche rapide integre et ouverture des cartes liees dans des fenetres navigatrices independantes.</li>
-  <li><b>Hyperlien direct en revision (<code>Ctrl+Alt+L</code>)</b> : Selectionnez un texte pendant la revision — sur la carte principale ou dans un apercu au survol (preview in review) — et appuyez sur <code>Ctrl+Alt+L</code> pour le transformer en hyperlien vers la carte cible choisie, sans ouvrir l'editeur.</li>
-  <li><b>Action Learn Now integree</b> : Clic droit sur une miniature de lien pour declencher l'apprentissage immediat de la carte associee sans perturber la file d'attente courante.</li>
-  <li><b>Personnalisation visuelle EDN</b> : Reglage des barres verticales de rang (Rang A, Rang B, Rang C) et encadrements discrets par drapeau.</li>
-  <li><b>Ajout d'etiquette a la volee (<code>T</code>)</b> : Boite modale instantanee en cours d'etude avec suggestions intelligentes predictives issues de votre collection de tags (selon l'item EDN, les sous-specialites et mots-cles du texte).</li>
+  <li><b>Recherche directe</b> : bouton <b>Lier</b>, raccourci <code>Ctrl + Alt + L</code> ou déclencheur textuel <code>nid:</code>.</li>
+  <li><b>Option « Uniquement le recto »</b> : recherche ciblée uniquement sur le champ question (<code>gui_recto_only_cb_state</code>).</li>
+  <li><b>Description contextuelle intelligente</b> : extrait automatiquement le titre pertinent de la carte cible (champ C2 prioritaire pour les cartes EDN). Appuyer une seconde fois sur <code>Ctrl + Alt + L</code> sur un badge <code>&lt;kbd&gt;</code> déjà créé remplace ce titre automatique par le recto complet.</li>
+  <li><b>Lien miroir &amp; liens transitifs (triangulation <code>B ↔ C</code>)</b> : crée automatiquement le lien réciproque lors du collage d'un NID ou via l'insertion, et propose de relier entre elles les cartes sœurs lors d'une liaison multiple.</li>
+  <li><b>Validation rapide</b> : appuyez sur <code>Ctrl + Entrée</code> pour valider immédiatement un dialogue de liaison ou de miroir.</li>
+  <li><b>Aller au champ Liens</b> : action dédiée dans l'éditeur pour sauter directement au champ <code>Cartes liées</code>.</li>
+  <li><b>Aperçu &amp; ouverture dans l'éditeur</b> : maintenez <code>Alt + survol</code> sur un badge <code>&lt;kbd&gt;</code> pour afficher sa miniature flottante (navigation <code>Alt + Z</code> / <code>Alt + Flèche gauche</code> / bouton souris 3), ou faites <code>Ctrl + Clic</code> pour ouvrir la carte cible dans l'explorateur.</li>
 </ul>
 
-<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;">
-
-<h2>Raccourcis Clavier</h2>
-<table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 12px 0;">
-  <tr style="background: #f1f5f9; text-align: left;">
-    <th style="padding: 8px 12px; border: 1px solid #cbd5e1;">Raccourci</th>
-    <th style="padding: 8px 12px; border: 1px solid #cbd5e1;">Contexte</th>
-    <th style="padding: 8px 12px; border: 1px solid #cbd5e1;">Action realisee</th>
-  </tr>
-  <tr>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><code>Ctrl + Alt + L</code></td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Editeur de note</td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Ouvrir la fenetre de recherche et insertion de lien (ou importer le recto complet sur un badge existant)</td>
-  </tr>
-  <tr>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><code>Ctrl + Alt + L</code></td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Revision (ou apercu en revision)</td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Ouvrir la fenetre de recherche en mode hyperlien sur le texte selectionne sur la carte ou dans la miniature d'apercu</td>
-  </tr>
-  <tr>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><code>Alt + survol</code></td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Editeur de note</td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Afficher l'apercu flottant d'un lien puis naviguer au curseur entre les cartes liees (<code>Alt + Z</code> / <code>Alt + Fleche gauche</code> pour revenir, clic pour ouvrir)</td>
-  </tr>
-  <tr>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><code>Ctrl + Alt + C</code></td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Navigateur (Browser)</td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Copier l'identifiant unique (NID) de la note selectionnee</td>
-  </tr>
-  <tr>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><code>nid:</code></td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Champ texte</td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Declenchement textuel direct de la recherche</td>
-  </tr>
-  <tr>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><code>T</code></td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Revision</td>
-    <td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Ouvrir la fenetre d'ajout d'etiquette a la volee avec suggestions predictives</td>
-  </tr>
-</table>
-
-<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;">
-
-<h2>Assistance et Documentation</h2>
+<h3>2. Volet latéral « Assistant de Liens » (<code>Ctrl + Alt + B</code>)</h3>
 <ul>
-  <li>Code d'installation AnkiWeb : <b>445658251</b></li>
-  <li>Documentation officielle EDN : <a href="https://c2su.github.io/Anki_EDN/Anki_EDN.html">Portail Anki EDN</a></li>
-  <li>Communaute d'entraide : <a href="https://discord.gg/2A7zHAEBYt">Serveur Discord EDN</a></li>
-  <li>Code source et suivi de version : <a href="https://github.com/C2SU/Anki_EDN_Lier_Les_Cartes">Depot GitHub</a></li>
-  <li>Licence : Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)</li>
+  <li>Panneau latéral dans l'éditeur affichant en temps réel les <b>liens sortants</b>, <b>liens entrants</b>, <b>liens réciproques</b> et des <b>suggestions automatiques</b> calculées par item EDN, sous-spécialité et mots-clés.</li>
+  <li>Boutons en 1 clic : <b>+ Ajouter lien</b> sur une suggestion, et <b>↔ Rendre réciproque</b> sur un lien à sens unique.</li>
+  <li>Navigation clavier intégrée : <code>Tab</code>, <code>Flèches</code>, <code>Entrée</code>, <code>Échap</code>.</li>
 </ul>
 
-<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;">
+<h3>3. Navigation, aperçu flottant &amp; actions en révision</h3>
+<ul>
+  <li><b>Miniature flottante au survol</b> : redimensionnable à la souris (taille mémorisée automatiquement), avec support tactile par <b>appui long</b> et masquage à la carte des sections secondaires (<i>Sources</i>, <i>Commentaires</i>, <i>Tags</i>, etc.).</li>
+  <li><b>Navigation 100 % clavier en révision</b> :
+    <ul>
+      <li><code>P</code> : parcourt les badges de la <b>carte mère</b> (surbrillance rouge) et ouvre la miniature d'aperçu ;</li>
+      <li><code>N</code> / <code>Shift + N</code> : (dans la miniature ouverte) parcourt les badges à l'intérieur de la miniature (surbrillance bleue) ;</li>
+      <li><code>R</code> / <code>Shift + R</code> : (dans la miniature ouverte) ouvre la miniature imbriquée (<i>Aperçu²</i>) si un badge bleu est sélectionné, ou fait défiler la miniature ;</li>
+      <li><code>Z</code> : remonte d'un niveau dans l'historique des aperçus imbriqués (ou ferme la miniature) ;</li>
+      <li><code>Échap</code> : ferme la miniature et réinitialise le défilement ;</li>
+      <li><code>Tab</code> / <code>Shift + Tab</code> puis <code>Entrée</code> : focalise un lien et l'ouvre dans l'explorateur.</li>
+    </ul>
+  </li>
+  <li><b>Menu contextuel complet (clic droit sur un lien ou sa miniature)</b> :
+    <ul>
+      <li><i>Ouvrir dans l'explorateur</i> ;</li>
+      <li><i>Hyperliens</i> (liste et accès direct à toutes les liaisons) ;</li>
+      <li><i>Lier cette carte</i> ;</li>
+      <li><i>Apprendre maintenant (Learn Now)</i> sans perturber la file d'attente ;</li>
+      <li><i>Noter &gt; À revoir / Difficile / Bien / Facile</i> : note directement la carte liée sans quitter la carte en cours.</li>
+    </ul>
+  </li>
+  <li><b>Copie de NID partout</b> : <code>Ctrl + Alt + C</code> fonctionne dans l'explorateur <b>et</b> directement pendant la révision.</li>
+</ul>
 
-<h2>Credits</h2>
-<p style="font-size: 13px; color: #475569; line-height: 1.6;">
-  <b>Original Author :</b> Léo Picat<br>
-  <b>Author &amp; Maintainer :</b> Angelo Marcis (<a href="https://github.com/Ficello" style="color: #2563eb; text-decoration: none;">GitHub</a>)<br>
-  <b>Source Code Repository :</b> <a href="https://github.com/C2SU/Anki_EDN_Lier_Les_Cartes" style="color: #2563eb; text-decoration: none;">github.com/C2SU/Anki_EDN_Lier_Les_Cartes</a>
-</p>
+<h3>4. Ajout d'étiquette à la volée — Quick Tagger (<code>T</code>)</h3>
+<ul>
+  <li>Dialogue modal en cours de révision pour consulter, ajouter ou retirer des étiquettes sans quitter la séance.</li>
+  <li>Autocomplétion sur toute votre collection et suggestions prédictives issues de vos tags existants (co-occurrence d'item EDN, sous-spécialités, mots-clés du texte).</li>
+</ul>
+
+<hr>
+
+<h2>Raccourcis clavier</h2>
+<table>
+  <tr><th>Raccourci</th><th>Contexte</th><th>Action</th></tr>
+  <tr><td><code>Ctrl + Alt + L</code></td><td>Éditeur</td><td>Ouvrir le gestionnaire de liens (ou importer le recto complet sur un badge existant)</td></tr>
+  <tr><td><code>nid:</code></td><td>Champ texte</td><td>Déclencher la recherche de carte liée à la frappe</td></tr>
+  <tr><td><code>Ctrl + Alt + B</code></td><td>Éditeur / Révision</td><td>Afficher ou masquer l'Assistant de Liens</td></tr>
+  <tr><td><code>Alt + survol</code> / <code>Ctrl + Clic</code></td><td>Éditeur</td><td>Aperçu flottant (<code>Alt + Z</code> / <code>Alt + Flèche gauche</code> pour revenir) / Ouvrir dans l'explorateur</td></tr>
+  <tr><td><code>Ctrl + Alt + C</code></td><td>Explorateur &amp; Révision</td><td>Copier le NID de la note courante</td></tr>
+  <tr><td><code>P</code></td><td>Révision</td><td>Parcourir les liens de la carte mère et afficher la miniature</td></tr>
+  <tr><td><code>N</code> / <code>Shift + N</code></td><td>Révision (aperçu ouvert)</td><td>Parcourir les liens à l'intérieur de la miniature</td></tr>
+  <tr><td><code>R</code> / <code>Shift + R</code></td><td>Révision (aperçu ouvert)</td><td>Ouvrir l'aperçu imbriqué du lien sélectionné ou faire défiler</td></tr>
+  <tr><td><code>Z</code> / <code>Échap</code></td><td>Révision (aperçu ouvert)</td><td>Retour d'un niveau dans l'historique / Fermer la miniature</td></tr>
+  <tr><td><code>Tab</code> + <code>Entrée</code></td><td>Révision</td><td>Ouvrir le lien focalisé dans l'explorateur</td></tr>
+  <tr><td><code>T</code></td><td>Révision</td><td>Ouvrir l'ajout d'étiquette à la volée (Quick Tagger)</td></tr>
+</table>
+
+<hr>
+
+<h2>Compatibilité &amp; Crédits</h2>
+<ul>
+  <li>Code d'installation AnkiWeb : <b>445658251</b> — <a href="https://c2su.github.io/Anki_EDN/">Site Anki EDN</a> — <a href="https://github.com/C2SU/Anki_EDN_Lier_Les_Cartes">GitHub</a></li>
+  <li><b>Auteur original</b> : Léo Picat | <b>Auteur &amp; Mainteneur</b> : Angelo Marcis (<a href="https://github.com/Ficello">GitHub</a>)</li>
+  <li>Licence : CC BY-SA 4.0</li>
+</ul>

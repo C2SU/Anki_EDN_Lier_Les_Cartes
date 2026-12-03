@@ -34,6 +34,104 @@ from .reviewer_hyperlink import (
     replace_text_with_hyperlink_in_fields,
 )
 
+# Pre-compiled regexes for card preview sanitization
+_RE_PREVIEW_SCRIPT = re.compile(r'<script\b[^<]*(?:(?!</script>)<[^<]*)*</script>', re.IGNORECASE)
+_RE_PREVIEW_ID = re.compile(r'(?<!\w)id=(["\'])(.*?)\1')
+_RE_PREVIEW_SRC = re.compile(r'src=(["\'])(?![a-z]+:)(?!/)([^"\']+)\1', re.IGNORECASE)
+_RE_PREVIEW_TOGGLE = re.compile(r'toggle\(["\'](.*?)["\']\)')
+_RE_PREVIEW_ONCLICK = re.compile(r'\bonclick=(["\'])(.*?)\1', re.IGNORECASE)
+_RE_PREVIEW_FSRS = re.compile(r"(?:<br>\s*)?<(span|div|p)\b[^>]*id=[^>]*fsrs[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+_RE_PREVIEW_NID_13 = re.compile(r'\b1\d{12}\b')
+_RE_PREVIEW_SECTION_HIDDEN = re.compile(
+    r'(<div[^>]*class=["\'][^"\']*(section)[^"\'][^"\']*["\'][^>]*style=["\'])display:\s*none;?',
+    re.IGNORECASE,
+)
+_PREVIEW_SEC_TO_FIELD = {
+    "sourcesMegaContainer": "Sources",
+    "commentsMegaContainer": "Comments",
+    "tagsMegaContainer": "Tags",
+    "erreursFaitesMegaContainer": "Erreurs faites",
+    "mnemonicsMegaContainer": "Mnemonics",
+    "infoSupplementairesMegaContainer": "Infos supplémentaires",
+    "cartesLieesMegaContainer": "Cartes liées",
+}
+_PREVIEW_HIDE_SECS = (
+    "sourcesMegaContainer",
+    "commentsMegaContainer",
+    "tagsMegaContainer",
+    "erreursFaitesMegaContainer",
+    "mnemonicsMegaContainer",
+    "infoSupplementairesMegaContainer",
+)
+_RE_PREVIEW_SEC_STYLE = {
+    sec: re.compile(rf'(<div[^>]*id=["\'](?:dlg_preview_)?{sec}["\'][^\'>]*style=["\'])([^\'\"]*)', re.IGNORECASE)
+    for sec in _PREVIEW_HIDE_SECS
+}
+_RE_PREVIEW_SEC_NOSTYLE = {
+    sec: re.compile(rf'(<div[^>]*id=["\'](?:dlg_preview_)?{sec}["\'])(?![^>]*style=)', re.IGNORECASE)
+    for sec in _PREVIEW_HIDE_SECS
+}
+
+
+def _build_preview_data_from_col(col, nid_str, prefs, sanitized_css_cache=None):
+    """Construit le dictionnaire d'aperçu d'une note de façon thread-safe (lecture seule sur col)."""
+    note = col.get_note(int(nid_str))
+    cards = note.cards()
+    if not cards:
+        return None
+    card = cards[0]
+    rendered = card.answer()
+    rendered = _clean_kbd_html(rendered)
+
+    # Strip <script> blocks first (~140 KB -> ~4 KB) before running DOM/attribute regexes
+    isolated = _RE_PREVIEW_SCRIPT.sub('', rendered)
+    isolated = _RE_PREVIEW_ID.sub(r'id="dlg_preview_\2"', isolated)
+    isolated = _RE_PREVIEW_SRC.sub(r'src="/\2"', isolated)
+    isolated = _RE_PREVIEW_TOGGLE.sub(r"toggle('dlg_preview_\1')", isolated)
+    isolated = _RE_PREVIEW_ONCLICK.sub(r'data-onclick=\1\2\1', isolated)
+    isolated = _RE_PREVIEW_FSRS.sub('', isolated)
+
+    for sec in _PREVIEW_HIDE_SECS:
+        field_name = _PREVIEW_SEC_TO_FIELD.get(sec)
+        has_links = False
+        if field_name and field_name in note:
+            val = note[field_name]
+            if "clickable_cards" in val or "data-nid" in val or _RE_PREVIEW_NID_13.search(val):
+                has_links = True
+        if not has_links:
+            isolated = _RE_PREVIEW_SEC_STYLE[sec].sub(r'\1display: none !important;\2', isolated)
+            isolated = _RE_PREVIEW_SEC_NOSTYLE[sec].sub(r'\1 style="display: none !important;"', isolated)
+
+    isolated = _RE_PREVIEW_SECTION_HIDDEN.sub(r'\1display: flex !important;', isolated)
+
+    nt_id = getattr(note, 'mid', None)
+    if sanitized_css_cache is not None and nt_id in sanitized_css_cache:
+        sanitized_model_css = sanitized_css_cache[nt_id]
+    else:
+        model_css = note.note_type().get('css', '')
+        sanitized_model_css = _sanitize_model_css_for_preview(model_css) if model_css else ""
+        if sanitized_css_cache is not None and nt_id is not None:
+            sanitized_css_cache[nt_id] = sanitized_model_css
+
+    show_rank = prefs.get("showRankBadge", True)
+    show_flags = prefs.get("showFlagBorders", True)
+    show_dual_flags = prefs.get("previewDualFlags", False)
+    try:
+        virtual_flag_color = _get_virtual_flag_color(note, cards, prefs=prefs)
+    except Exception:
+        virtual_flag_color = ""
+
+    return {
+        "nid": nid_str,
+        "isolated": isolated,
+        "model_css": sanitized_model_css,
+        "show_rank": show_rank,
+        "show_flags": show_flags,
+        "show_dual_flags": show_dual_flags,
+        "virtual_flag_color": virtual_flag_color,
+    }
+
+
 # Global reference
 _current_editor = None
 _active_dialog = None
@@ -72,6 +170,7 @@ def _is_active_dialog_alive():
 _ct_click_guard: set = set()  # Déduplication: évite double ouverture browser
 _last_right_clicked_nid = None
 _last_right_clicked_default_text = ""
+_last_right_clicked_source = None
 _right_clicked_on_preview_page = False
 _last_gui_close_time = 0.0
 
@@ -831,11 +930,7 @@ def on_add_cards_did_add_note(note: Any) -> None:
                     for nid_str, target_note, fidx, custom_recto in selected_targets:
                         # Utiliser le label validé dans la dialog (custom_recto) pour le badge miroir dans la cible
                         link_html = make_card_link(source_nid, custom_recto)
-                        current_field_content = target_note.fields[fidx].strip()
-                        if not current_field_content or current_field_content == '<br>':
-                            target_note.fields[fidx] = link_html
-                        else:
-                            target_note.fields[fidx] = current_field_content + '<br>' + link_html
+                        target_note.fields[fidx] = append_card_link_to_field_html(target_note.fields[fidx], link_html)
                         mw.col.update_note(target_note)
 
                     tooltip(f"Liens miroirs créés dans {len(selected_targets)} cartes.")
@@ -877,20 +972,12 @@ def on_add_cards_did_add_note(note: Any) -> None:
 
                                         # Add C's badge to B
                                         link_c = make_card_link(nid_c, recto_c)
-                                        current_field_b = note_b.fields[fidx_b].strip()
-                                        if not current_field_b or current_field_b == '<br>':
-                                            note_b.fields[fidx_b] = link_c
-                                        else:
-                                            note_b.fields[fidx_b] = current_field_b + '<br>' + link_c
+                                        note_b.fields[fidx_b] = append_card_link_to_field_html(note_b.fields[fidx_b], link_c)
                                         mw.col.update_note(note_b)
 
                                         # Add B's badge to C
                                         link_b = make_card_link(nid_b, recto_b)
-                                        current_field_c = note_c.fields[fidx_c].strip()
-                                        if not current_field_c or current_field_c == '<br>':
-                                            note_c.fields[fidx_c] = link_b
-                                        else:
-                                            note_c.fields[fidx_c] = current_field_c + '<br>' + link_b
+                                        note_c.fields[fidx_c] = append_card_link_to_field_html(note_c.fields[fidx_c], link_b)
                                         mw.col.update_note(note_c)
 
                                     tooltip(f"Liens croisés créés entre {len(selected_pairs)} paires de cartes.")
@@ -1084,6 +1171,56 @@ def make_card_link(nid: Any, recto: Optional[str] = None) -> str:
             .replace('>', '&gt;')
         )
         return f'<span class="edn-desc">{recto_escaped}</span>&nbsp;—&nbsp;{badge}'
+
+
+_TRAILING_EMPTY_BLOCK_RE = re.compile(
+    r"(?:<(div|p)(?:\s[^>]*)?>(?:\s|<br\s*/?>|&nbsp;)*</\1>\s*)+$",
+    re.IGNORECASE,
+)
+_TRAILING_BR_RE = re.compile(
+    r"(?:\s*(?:&nbsp;)?\s*<br\s*/?>\s*)+$",
+    re.IGNORECASE,
+)
+_BLOCK_CLOSE_END_RE = re.compile(
+    r"</(?:div|p|ul|ol|li|table|blockquote|h[1-6])>(?:\s|&nbsp;)*$",
+    re.IGNORECASE,
+)
+_BLOCK_CLOSE_TRAIL_WS_RE = re.compile(
+    r"(</(?:div|p|ul|ol|li|table|blockquote|h[1-6])>)(?:\s|&nbsp;)+$",
+    re.IGNORECASE,
+)
+_MEDIA_OR_BADGE_RE = re.compile(
+    r"<(?:img|audio|video|iframe|svg|canvas|kbd)\b|\[sound:",
+    re.IGNORECASE,
+)
+
+
+def append_card_link_to_field_html(existing_html: str, link_html: str) -> str:
+    """Append a card link to a field without introducing an extra line break.
+
+    Strips redundant trailing empty blocks (e.g. <div><br></div>) and trailing <br>,
+    and avoids inserting <br> when existing content already ends with a closing block
+    tag (such as </div>, </p>, </ul>).
+    """
+    cur = (existing_html or "").strip()
+    while cur:
+        updated = _TRAILING_EMPTY_BLOCK_RE.sub("", cur).strip()
+        updated = _TRAILING_BR_RE.sub("", updated).strip()
+        if updated == cur:
+            break
+        cur = updated
+
+    if not cur or (
+        not _MEDIA_OR_BADGE_RE.search(cur)
+        and re.sub(r"<[^>]+>", "", cur).replace("&nbsp;", "").strip() == ""
+    ):
+        return link_html
+
+    if _BLOCK_CLOSE_END_RE.search(cur):
+        cur = _BLOCK_CLOSE_TRAIL_WS_RE.sub(r"\1", cur)
+        return cur + link_html
+
+    return cur + "<br>" + link_html
 
 
 def add_css(web_content: aqt.webview.WebContent, context: Optional[Any]) -> None:
@@ -5098,21 +5235,21 @@ def _do_editor_init(editor: Editor):
                     if (_ednEdLongPressTimer) { clearTimeout(_ednEdLongPressTimer); _ednEdLongPressTimer = null; }
                     return;
                 }
+                var inPreviewBox = _isEventInPreviewBox(e);
                 var t = _findCardBadge(e);
-                if (t) {
+                var nid = t ? _getBadgeNid(t) : '';
+                if (!nid && inPreviewBox) {
+                    var previewBox = document.getElementById('edn-preview-box');
+                    var iso = previewBox ? previewBox.querySelector('.edn-preview-isolated[data-nid]') : null;
+                    nid = (iso && iso.dataset && iso.dataset.nid) ? iso.dataset.nid.trim() : (window._ednEdCurrentPreviewNid || '');
+                }
+                if (nid && nid.length >= 9) {
                     var touch = e.touches[0];
                     _ednEdTouchStartX = touch.clientX;
                     _ednEdTouchStartY = touch.clientY;
                     _ednEdLongPressTriggered = false;
-                    var nid = '';
-                    if (t.dataset && t.dataset.nid) nid = t.dataset.nid;
-                    else {
-                        var s = t.querySelector && t.querySelector('.edn-nid');
-                        if (s) nid = s.textContent.trim();
-                        else nid = (t.innerText || '').trim().replace(/[^0-9]/g, '');
-                    }
-                    if (nid && nid.length > 9) {
-                        var defText = '';
+                    var defText = '';
+                    if (t && !inPreviewBox) {
                         var childNodes = t.childNodes;
                         var customText = "";
                         for (var i = 0; i < childNodes.length; i++) {
@@ -5131,14 +5268,18 @@ def _do_editor_init(editor: Editor):
                                 defText = txt.replace(/[\s\u2014\u2013-]+\s*$/, '').trim();
                             }
                         }
-                        if (_ednEdLongPressTimer) clearTimeout(_ednEdLongPressTimer);
-                        _ednEdLongPressTimer = setTimeout(function() {
-                            _ednEdLongPressTriggered = true;
-                            var msg = 'edn_show_context_menu:' + nid + '|||' + Math.round(_ednEdTouchStartX) + '|||' + Math.round(_ednEdTouchStartY) + '|||' + defText + '|||editor';
-                            if (typeof pycmd !== 'undefined') pycmd(msg);
-                            else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msg);
-                        }, 450);
                     }
+                    var src = inPreviewBox ? 'editor_preview' : 'editor';
+                    if (_ednEdLongPressTimer) clearTimeout(_ednEdLongPressTimer);
+                    _ednEdLongPressTimer = setTimeout(function() {
+                        _ednEdLongPressTriggered = true;
+                        if (inPreviewBox) {
+                            window._ednContextMenuActive = true;
+                        }
+                        var msg = 'edn_show_context_menu:' + nid + '|||' + Math.round(_ednEdTouchStartX) + '|||' + Math.round(_ednEdTouchStartY) + '|||' + defText + '|||' + src;
+                        if (typeof pycmd !== 'undefined') pycmd(msg);
+                        else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msg);
+                    }, 450);
                 }
             }, { passive: true, capture: true });
 
@@ -5169,6 +5310,63 @@ def _do_editor_init(editor: Editor):
             }, true);
         }
 
+        function _sendEditorRightClickState(e, requireRightButton) {
+            var inPreviewBox = _isEventInPreviewBox(e);
+            if (inPreviewBox) {
+                if (!requireRightButton) {
+                    window._ednContextMenuActive = true;
+                }
+            }
+            var t = _findCardBadge(e);
+            if (t) {
+                var nid = _getBadgeNid(t);
+                if (nid && nid.length >= 9) {
+                    var msg;
+                    if (inPreviewBox) {
+                        msg = 'edn_right_click_nid:' + nid + '||||||editor_preview';
+                    } else {
+                        var defText = '';
+                        var childNodes = t.childNodes;
+                        var customText = "";
+                        for (var i = 0; i < childNodes.length; i++) {
+                            var node = childNodes[i];
+                            if (node.nodeType === Node.TEXT_NODE) {
+                                customText += node.textContent;
+                            }
+                        }
+                        customText = customText.trim();
+                        if (customText) {
+                            defText = customText;
+                        } else {
+                            var prev = t.previousSibling;
+                            if (prev && prev.nodeType === Node.TEXT_NODE) {
+                                var txt = prev.textContent;
+                                defText = txt.replace(/[\s\u2014\u2013-]+\s*$/, '').trim();
+                            }
+                        }
+                        msg = 'edn_right_click_nid:' + nid + '|||' + defText;
+                    }
+                    if (typeof pycmd !== 'undefined') pycmd(msg);
+                    else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msg);
+                    return;
+                }
+            }
+            if (inPreviewBox && (!requireRightButton || e.button === 2)) {
+                var previewBox = document.getElementById('edn-preview-box');
+                var iso = previewBox ? previewBox.querySelector('.edn-preview-isolated') : null;
+                var pNid = (iso && iso.dataset && iso.dataset.nid) ? iso.dataset.nid.trim() : (window._ednEdCurrentPreviewNid || '');
+                if (pNid && /^\d{9,}$/.test(pNid)) {
+                    var msgPreview = 'edn_right_click_nid:' + pNid + '||||||editor_preview';
+                    if (typeof pycmd !== 'undefined') pycmd(msgPreview);
+                    else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msgPreview);
+                    return;
+                }
+            }
+            var msgNone = 'edn_right_click_nid:none';
+            if (typeof pycmd !== 'undefined') pycmd(msgNone);
+            else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msgNone);
+        }
+
         if (!window._ednEditorDelegatedPointerDown) {
             window._ednEditorDelegatedPointerDown = true;
             document.addEventListener('pointerdown', function(e) {
@@ -5185,103 +5383,14 @@ def _do_editor_init(editor: Editor):
                 } else if (e.button !== 2) {
                     window._ednContextMenuActive = false;
                 }
-                if (t) {
-                    var nid = _getBadgeNid(t);
-                    if (nid && nid.length > 9) {
-                        var defText = '';
-                        var childNodes = t.childNodes;
-                        var customText = "";
-                        for (var i = 0; i < childNodes.length; i++) {
-                            var node = childNodes[i];
-                            if (node.nodeType === Node.TEXT_NODE) {
-                                customText += node.textContent;
-                            }
-                        }
-                        customText = customText.trim();
-                        if (customText) {
-                            defText = customText;
-                        } else {
-                            var prev = t.previousSibling;
-                            if (prev && prev.nodeType === Node.TEXT_NODE) {
-                                var txt = prev.textContent;
-                                defText = txt.replace(/[\s\u2014\u2013-]+\s*$/, '').trim();
-                            }
-                        }
-                        
-                        var msg = 'edn_right_click_nid:' + nid + '|||' + defText;
-                        if (typeof pycmd !== 'undefined') pycmd(msg);
-                        else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msg);
-                        return;
-                    }
-                }
-                if (inPreviewBox && e.button === 2) {
-                    var previewBox = document.getElementById('edn-preview-box');
-                    var iso = previewBox ? previewBox.querySelector('.edn-preview-isolated') : null;
-                    var pNid = (iso && iso.dataset && iso.dataset.nid) ? iso.dataset.nid.trim() : (window._ednEdCurrentPreviewNid || '');
-                    if (pNid && /^\d{9,}$/.test(pNid)) {
-                        var msgPreview = 'edn_right_click_nid:' + pNid + '|||';
-                        if (typeof pycmd !== 'undefined') pycmd(msgPreview);
-                        else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msgPreview);
-                        return;
-                    }
-                }
-                var msg = 'edn_right_click_nid:none';
-                if (typeof pycmd !== 'undefined') pycmd(msg);
-                else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msg);
+                _sendEditorRightClickState(e, true);
             }, true);
         }
 
         if (!window._ednEditorDelegatedContextMenu) {
             window._ednEditorDelegatedContextMenu = true;
             document.addEventListener('contextmenu', function(e) {
-                var inPreviewBox = _isEventInPreviewBox(e);
-                if (inPreviewBox) {
-                    window._ednContextMenuActive = true;
-                }
-                var t = _findCardBadge(e);
-                if (t) {
-                    var nid = _getBadgeNid(t);
-                    if (nid && nid.length > 9) {
-                        var defText = '';
-                        var childNodes = t.childNodes;
-                        var customText = "";
-                        for (var i = 0; i < childNodes.length; i++) {
-                            var node = childNodes[i];
-                            if (node.nodeType === Node.TEXT_NODE) {
-                                customText += node.textContent;
-                            }
-                        }
-                        customText = customText.trim();
-                        if (customText) {
-                            defText = customText;
-                        } else {
-                            var prev = t.previousSibling;
-                            if (prev && prev.nodeType === Node.TEXT_NODE) {
-                                var txt = prev.textContent;
-                                defText = txt.replace(/[\s\u2014\u2013-]+\s*$/, '').trim();
-                            }
-                        }
-                        
-                        var msg = 'edn_right_click_nid:' + nid + '|||' + defText;
-                        if (typeof pycmd !== 'undefined') pycmd(msg);
-                        else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msg);
-                        return;
-                    }
-                }
-                if (inPreviewBox) {
-                    var previewBox = document.getElementById('edn-preview-box');
-                    var iso = previewBox ? previewBox.querySelector('.edn-preview-isolated') : null;
-                    var pNid = (iso && iso.dataset && iso.dataset.nid) ? iso.dataset.nid.trim() : (window._ednEdCurrentPreviewNid || '');
-                    if (pNid && /^\d{9,}$/.test(pNid)) {
-                        var msgPreview = 'edn_right_click_nid:' + pNid + '|||';
-                        if (typeof pycmd !== 'undefined') pycmd(msgPreview);
-                        else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msgPreview);
-                        return;
-                    }
-                }
-                var msg = 'edn_right_click_nid:none';
-                if (typeof pycmd !== 'undefined') pycmd(msg);
-                else if (typeof bridgeCommand !== 'undefined') bridgeCommand(msg);
+                _sendEditorRightClickState(e, false);
             }, true);
         }
 
@@ -7046,7 +7155,7 @@ def on_js_message(handled, message, context):
         return handled
     if handled and handled[0]:
         return handled
-    global _last_right_clicked_nid, _last_right_clicked_default_text, _right_clicked_on_preview_page, _active_dialog
+    global _last_right_clicked_nid, _last_right_clicked_default_text, _last_right_clicked_source, _right_clicked_on_preview_page, _active_dialog
     if message.startswith("edn_show_context_menu:"):
         payload = message[len("edn_show_context_menu:"):]
         parts = payload.split("|||")
@@ -7075,20 +7184,19 @@ def on_js_message(handled, message, context):
         if val == "none":
             _last_right_clicked_nid = None
             _last_right_clicked_default_text = ""
+            _last_right_clicked_source = None
             _right_clicked_on_preview_page = False
         else:
-            if "|||" in val:
-                nid_part, default_text = val.split("|||", 1)
-            else:
-                nid_part = val
-                default_text = ""
-            _last_right_clicked_nid = nid_part
-            _last_right_clicked_default_text = default_text
+            parts = val.split("|||")
+            _last_right_clicked_nid = parts[0]
+            _last_right_clicked_default_text = parts[1] if len(parts) > 1 else ""
+            _last_right_clicked_source = parts[2] if len(parts) > 2 and parts[2] else None
             _right_clicked_on_preview_page = False
         return (True, None)
     elif message.startswith("edn_right_click_page:"):
         _last_right_clicked_nid = None
         _last_right_clicked_default_text = ""
+        _last_right_clicked_source = None
         _right_clicked_on_preview_page = True
         return (True, None)
     if message == "edn_editor_escape":
@@ -8141,12 +8249,7 @@ class LinkInserter:
                     else:
                         new_val = html + '<br>' + cur_val
                 else:
-                    if not cur_val or cur_val == '<br>':
-                        new_val = html
-                    elif cur_val.endswith('<br>') or cur_val.endswith('<br/>') or cur_val.endswith('</div>') or cur_val.endswith('</p>'):
-                        new_val = cur_val + html
-                    else:
-                        new_val = cur_val + '<br>' + html
+                    new_val = append_card_link_to_field_html(cur_val, html)
 
                 # Nettoyer tout marqueur de curseur résiduel dans le HTML final
                 new_val = re.sub(r'<span\s+[^>]*id=["\']edn-cursor-marker["\'][^>]*>.*?</span>|:::EDN_MARKER:::', '', new_val, flags=re.IGNORECASE)
@@ -8409,11 +8512,7 @@ def _add_badge_to_note(target_nid, fidx, source_nid, source_recto):
     source_recto_badge = strip_html(source_recto)[:240] if source_recto else "[Vide]"
     source_recto_badge = source_recto_badge or "[Vide]"
     link_html = make_card_link(source_nid, source_recto_badge)
-    current_field_content = target_note.fields[fidx].strip()
-    if not current_field_content or current_field_content == '<br>':
-        target_note.fields[fidx] = link_html
-    else:
-        target_note.fields[fidx] = current_field_content + '<br>' + link_html
+    target_note.fields[fidx] = append_card_link_to_field_html(target_note.fields[fidx], link_html)
     mw.col.update_note(target_note)
 
 
@@ -10387,72 +10486,14 @@ class LinkedCardsDialog(QDialog):
             self._preview_cache = OrderedDict()
         if nid_str in self._preview_cache:
             return self._preview_cache[nid_str]
+        if not hasattr(self, '_sanitized_css_cache'):
+            self._sanitized_css_cache = {}
 
         try:
-            import re as re2
-            note = mw.col.get_note(int(nid_str))
-            cards = note.cards()
-            if not cards:
-                return None
-            card = cards[0]
-            rendered = card.answer()
-            rendered = _clean_kbd_html(rendered)
-
-            isolated = re2.sub(r'(?<!\w)id=(["\'])(.*?)\1', r'id="dlg_preview_\2"', rendered)
-            isolated = re2.sub(r'src=(["\'])(?![a-z]+:)(?!/)([^"\']+)\1', r'src="/\2"', isolated, flags=re2.IGNORECASE)
-            isolated = re2.sub(r'toggle\([\"\'](.*?)[\"\']\)', r"toggle('dlg_preview_\1')", isolated)
-            isolated = re2.sub(r'\bonclick=(["\'])(.*?)\1', r'data-onclick=\1\2\1', isolated, flags=re2.IGNORECASE)
-            isolated = re2.sub(r'<script\b[^<]*(?:(?!</script>)<[^<]*)*</script>', '', isolated, flags=re2.IGNORECASE)
-            isolated = re2.sub(
-                r"(?:<br>\s*)?<(span|div|p)\b[^>]*id=[^>]*fsrs[^>]*>.*?</\1>",
-                "", isolated, flags=re2.IGNORECASE|re2.DOTALL)
-
-            sec_to_field = {
-                "sourcesMegaContainer": "Sources",
-                "commentsMegaContainer": "Comments",
-                "tagsMegaContainer": "Tags",
-                "erreursFaitesMegaContainer": "Erreurs faites",
-                "mnemonicsMegaContainer": "Mnemonics",
-                "infoSupplementairesMegaContainer": "Infos supplémentaires",
-                "cartesLieesMegaContainer": "Cartes liées"
-            }
-            for sec in ["sourcesMegaContainer", "commentsMegaContainer", "tagsMegaContainer",
-                        "erreursFaitesMegaContainer", "mnemonicsMegaContainer", "infoSupplementairesMegaContainer"]:
-                field_name = sec_to_field.get(sec)
-                has_links = False
-                if field_name and field_name in note:
-                    val = note[field_name]
-                    if "clickable_cards" in val or "data-nid" in val or re2.search(r'\b1\d{12}\b', val):
-                        has_links = True
-                if not has_links:
-                    isolated = re2.sub(rf'(<div[^>]*id=["\'](?:dlg_preview_)?{sec}["\'][^\'>]*style=["\'])([^\'\"]*)', r'\1display: none !important;\2', isolated, flags=re2.IGNORECASE)
-                    isolated = re2.sub(rf'(<div[^>]*id=["\'](?:dlg_preview_)?{sec}["\'])(?![^>]*style=)', r'\1 style="display: none !important;"', isolated, flags=re2.IGNORECASE)
-
-            isolated = re2.sub(
-                r'(<div[^>]*class=["\'][^"\']*(section)[^"\'][^"\']*["\'][^>]*style=["\'])display:\s*none;?',
-                r'\1display: flex !important;', isolated, flags=re2.IGNORECASE)
-
-            model_css = note.note_type().get('css', '')
-            sanitized_model_css = _sanitize_model_css_for_preview(model_css) if model_css else ""
-
             prefs = self._get_cached_card_prefs()
-            show_rank = prefs.get("showRankBadge", True)
-            show_flags = prefs.get("showFlagBorders", True)
-            show_dual_flags = prefs.get("previewDualFlags", False)
-            try:
-                virtual_flag_color = _get_virtual_flag_color(note, cards, prefs=prefs)
-            except Exception:
-                virtual_flag_color = ""
-
-            data = {
-                "nid": nid_str,
-                "isolated": isolated,
-                "model_css": sanitized_model_css,
-                "show_rank": show_rank,
-                "show_flags": show_flags,
-                "show_dual_flags": show_dual_flags,
-                "virtual_flag_color": virtual_flag_color,
-            }
+            data = _build_preview_data_from_col(mw.col, nid_str, prefs, self._sanitized_css_cache)
+            if data is None:
+                return None
             if len(self._preview_cache) >= 40:
                 self._preview_cache.popitem(last=False)
             self._preview_cache[nid_str] = data
@@ -10499,18 +10540,55 @@ class LinkedCardsDialog(QDialog):
             return
         if not hasattr(self, '_pending_prefetch_nids') or not self._pending_prefetch_nids:
             return
+        nids_to_fetch = []
+        for nid in list(self._pending_prefetch_nids):
+            if hasattr(self, '_preview_cache') and str(nid) in self._preview_cache:
+                continue
+            nids_to_fetch.append(str(nid))
+        self._pending_prefetch_nids = []
+        if not nids_to_fetch:
+            return
+
+        if not hasattr(self, '_sanitized_css_cache'):
+            self._sanitized_css_cache = {}
+        prefs = self._get_cached_card_prefs()
+        local_css_cache = dict(self._sanitized_css_cache)
+        seq = getattr(self, '_prefetch_seq', 0) + 1
+        self._prefetch_seq = seq
+
         import time
         t0 = time.perf_counter()
-        count = 0
-        for nid in list(self._pending_prefetch_nids):
-            if hasattr(self, '_preview_cache') and nid in self._preview_cache:
-                continue
-            self._prepare_card_preview_data(nid)
-            count += 1
-        self._pending_prefetch_nids = []
-        if count > 0:
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            _profiler_log("PREVIEW:PREFETCH", f"Prechargement economique termine: {count} carte(s) en dessous", elapsed_ms=elapsed_ms)
+
+        def bg_prefetch(col):
+            results = []
+            for nid_str in nids_to_fetch:
+                try:
+                    data = _build_preview_data_from_col(col, nid_str, prefs, local_css_cache)
+                    if data is not None:
+                        results.append((nid_str, data))
+                except Exception:
+                    pass
+            return results, local_css_cache
+
+        def on_done(res):
+            if seq != getattr(self, '_prefetch_seq', 0) or not self.isVisible():
+                return
+            results, updated_css_cache = res
+            self._sanitized_css_cache.update(updated_css_cache)
+            if not hasattr(self, '_preview_cache'):
+                from collections import OrderedDict
+                self._preview_cache = OrderedDict()
+            for nid_str, data in results:
+                if nid_str not in self._preview_cache:
+                    if len(self._preview_cache) >= 40:
+                        self._preview_cache.popitem(last=False)
+                    self._preview_cache[nid_str] = data
+            if results:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                _profiler_log("PREVIEW:PREFETCH", f"Prechargement economique async termine: {len(results)} carte(s)", elapsed_ms=elapsed_ms)
+
+        from aqt.operations import QueryOp
+        QueryOp(parent=self, op=bg_prefetch, success=on_done).run_in_background()
 
     def _build_full_preview_html(self, data=None, is_night=False):
         import json
@@ -11725,16 +11803,47 @@ class LinkedCardsDialog(QDialog):
         self.on_selection_changed()
         self.insert_selected()
 
+    def insert_nid_from_preview(self, target_nid: str) -> None:
+        """Lie une carte directement depuis la popup de preview du GUI en conservant le mode actif (hyperlien/curseur)."""
+        nid_str = str(target_nid or "").strip()
+        if not nid_str:
+            return
+
+        source_note = self._get_source_note()
+        if source_note and getattr(source_note, 'id', None) and str(source_note.id) == nid_str:
+            tooltip("Impossible de lier une carte à elle-même.")
+            return
+
+        if not self.reviewer_context and (not self.editor or not self.inserter):
+            tooltip("Aucun éditeur actif pour lier la carte.")
+            return
+
+        items_raw = [(nid_str, _get_recto_for_nid(nid_str))]
+        _profiler_log(
+            "GUI:INSERT_FROM_PREVIEW",
+            f"Inserting nid={nid_str}, selected_text={self.selected_text!r}, reviewer_context={bool(self.reviewer_context)}",
+            caller="LinkedCardsDialog:insert_nid_from_preview",
+        )
+        self._insert_items(items_raw)
+
     def insert_selected(self):
         self.hide_preview_popup()
         rows = self.results_table.selectionModel().selectedRows()
-        if not rows: return
-        
+        if not rows:
+            return
+
         items_raw = []
         for row in rows:
             data = self.results_table.item(row.row(), self.COL_RECTO).data(Qt.ItemDataRole.UserRole)
             items_raw.append((data['nid'], data['recto']))
-            
+
+        if not items_raw:
+            return
+
+        self._insert_items(items_raw)
+
+    def _insert_items(self, items_raw):
+        self.hide_preview_popup()
         if not items_raw:
             return
 
@@ -13175,8 +13284,32 @@ def _get_recto_for_nid(nid_str: str) -> str:
     except Exception:
         return "[Erreur]"
 
-def link_card_to_active_editor(target_nid: str, webview=None) -> None:
+def _is_gui_preview_webview(webview=None, source: Optional[str] = None) -> bool:
+    """Retourne True si l'action provient de la popup de preview du GUI LinkedCardsDialog."""
+    if not _is_active_dialog_alive():
+        return False
+    if source == "gui_preview":
+        return True
+    return webview is not None and webview == getattr(_active_dialog, '_preview_web', None)
+
+
+def _can_link_from_preview(webview=None, source: Optional[str] = None) -> bool:
+    """Vérifie si 'Lier cette carte' peut être proposé depuis la popup de preview."""
+    if _is_gui_preview_webview(webview, source=source):
+        return bool(
+            getattr(_active_dialog, 'reviewer_context', None)
+            or getattr(_active_dialog, 'editor', None)
+        )
+    from .editor_assistant import get_active_editor
+    return bool(get_active_editor(webview))
+
+
+def link_card_to_active_editor(target_nid: str, webview=None, source: Optional[str] = None) -> None:
     if not target_nid:
+        return
+
+    if _is_gui_preview_webview(webview, source=source):
+        _active_dialog.insert_nid_from_preview(str(target_nid))
         return
     
     from .editor_assistant import get_active_editor
@@ -13510,7 +13643,7 @@ def show_card_context_menu(nid: str, pos=None, webview=None, default_text: str =
         except Exception:
             pass
 
-    is_preview_popup = (source in ("preview_popup", "gui_preview", "reviewer_preview", "sidebar_preview"))
+    is_preview_popup = (source in ("preview_popup", "gui_preview", "reviewer_preview", "sidebar_preview", "editor_preview"))
     if not is_preview_popup and webview:
         if _is_active_dialog_alive() and webview == getattr(_active_dialog, '_preview_web', None):
             is_preview_popup = True
@@ -13533,14 +13666,15 @@ def show_card_context_menu(nid: str, pos=None, webview=None, default_text: str =
         action_hyperlink = menu.addAction("Hyperliens")
         action_hyperlink.triggered.connect(lambda checked=False, n=nid, t=default_text, w=webview: prompt_modify_hyperlink(n, t, w))
 
-    # Lier cette carte (si preview popup et éditeur actif)
+    # Lier cette carte (si preview popup et éditeur actif ou mode GUI)
     if is_preview_popup:
         try:
-            from .editor_assistant import get_active_editor
-            if get_active_editor(webview):
+            if _can_link_from_preview(webview, source=source):
                 menu.addSeparator()
                 action_link = menu.addAction("Lier cette carte")
-                action_link.triggered.connect(lambda checked=False, n=nid, w=webview: link_card_to_active_editor(n, webview=w))
+                action_link.triggered.connect(
+                    lambda checked=False, n=nid, w=webview, s=source: link_card_to_active_editor(n, webview=w, source=s)
+                )
         except Exception:
             pass
 
@@ -13564,6 +13698,16 @@ def show_card_context_menu(nid: str, pos=None, webview=None, default_text: str =
             menu.aboutToHide.connect(lambda: setattr(_ast_popup, '_context_menu_active', False))
     except Exception:
         pass
+
+    if webview and hasattr(webview, "eval") and (source == "editor_preview" or getattr(webview.__class__, "__name__", "") == "EditorWebView"):
+        try:
+            webview.eval("window._ednContextMenuActive = true;")
+            def _clear_editor_ctx(wv=webview):
+                from aqt.qt import QTimer
+                QTimer.singleShot(300, lambda: wv.eval("window._ednContextMenuActive = false;") if wv else None)
+            menu.aboutToHide.connect(_clear_editor_ctx)
+        except Exception:
+            pass
 
     if mw.reviewer and mw.reviewer.web:
         try:
@@ -13626,14 +13770,40 @@ def show_card_context_menu(nid: str, pos=None, webview=None, default_text: str =
 
     menu.exec(global_pos)
 
+def _get_webview_selected_text(webview) -> str:
+    """Retourne le texte sélectionné dans la webview (chaîne vide si aucune sélection)."""
+    try:
+        if webview and hasattr(webview, "selectedText") and callable(webview.selectedText):
+            return (webview.selectedText() or "").strip()
+        page = webview.page() if (webview and hasattr(webview, "page") and callable(webview.page)) else None
+        if page and hasattr(page, "selectedText") and callable(page.selectedText):
+            return (page.selectedText() or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _open_quick_tag_from_reviewer() -> None:
+    """Ouvre le dialogue d'ajout d'étiquette pour la carte en cours de révision."""
+    try:
+        from .quick_tagger import open_quick_tag_dialog
+        open_quick_tag_dialog()
+    except Exception as e:
+        log(f"Error opening quick tag dialog from reviewer context menu: {e}")
+
+
 def on_webview_will_show_context_menu(webview, menu) -> None:
-    global _last_right_clicked_nid, _right_clicked_on_preview_page
+    global _last_right_clicked_nid, _last_right_clicked_default_text, _last_right_clicked_source, _right_clicked_on_preview_page
     
     # Capture current state and clear globals immediately
     nid = _last_right_clicked_nid
+    default_text = _last_right_clicked_default_text
+    source = _last_right_clicked_source
     page_clicked = _right_clicked_on_preview_page
     
     _last_right_clicked_nid = None
+    _last_right_clicked_default_text = ""
+    _last_right_clicked_source = None
     _right_clicked_on_preview_page = False
     
     is_assistant = False
@@ -13648,7 +13818,7 @@ def on_webview_will_show_context_menu(webview, menu) -> None:
     if is_assistant:
         menu.clear()
         
-    is_preview_popup = False
+    is_preview_popup = (source in ("preview_popup", "gui_preview", "reviewer_preview", "sidebar_preview", "editor_preview"))
     if _is_active_dialog_alive() and webview == getattr(_active_dialog, '_preview_web', None):
         is_preview_popup = True
         _active_dialog._context_menu_active = True
@@ -13687,7 +13857,24 @@ def on_webview_will_show_context_menu(webview, menu) -> None:
         if card:
             nid = card.nid
 
+    is_reviewer_web = (
+        getattr(mw, "state", None) == "review"
+        and getattr(mw, "reviewer", None) is not None
+        and getattr(mw.reviewer, "card", None) is not None
+        and getattr(mw.reviewer, "web", None) == webview
+    )
+    selected_text = _get_webview_selected_text(webview) if is_reviewer_web else ""
+
     if not nid:
+        if is_reviewer_web:
+            if hasattr(menu, "actions") and menu.actions():
+                menu.addSeparator()
+            if selected_text:
+                action_link_sel = menu.addAction("Lier une carte en hyperlien")
+                action_link_sel.triggered.connect(lambda checked=False: _open_search_dialog_from_reviewer())
+            else:
+                action_tag = menu.addAction("Ajouter un tag")
+                action_tag.triggered.connect(lambda checked=False: _open_quick_tag_from_reviewer())
         return
 
     if webview and hasattr(webview, "eval") and getattr(webview.__class__, "__name__", "") == "EditorWebView":
@@ -13710,15 +13897,14 @@ def on_webview_will_show_context_menu(webview, menu) -> None:
         
     if not is_assistant and not is_preview_popup and webview.__class__.__name__ == "EditorWebView":
         action_hyperlink = menu.addAction("Hyperliens")
-        action_hyperlink.triggered.connect(lambda checked=False, n=nid, t=_last_right_clicked_default_text, w=webview: prompt_modify_hyperlink(n, t, w))
+        action_hyperlink.triggered.connect(lambda checked=False, n=nid, t=default_text, w=webview: prompt_modify_hyperlink(n, t, w))
         menu.addSeparator()
         
     if is_preview_popup:
         try:
-            from .editor_assistant import get_active_editor
-            if get_active_editor(webview):
+            if _can_link_from_preview(webview, source=source):
                 action_link = menu.addAction("Lier cette carte")
-                action_link.triggered.connect(lambda checked=False, n=nid, w=webview: link_card_to_active_editor(n, webview=w))
+                action_link.triggered.connect(lambda checked=False, n=nid, w=webview, s=source: link_card_to_active_editor(n, webview=w, source=s))
                 menu.addSeparator()
         except Exception:
             pass

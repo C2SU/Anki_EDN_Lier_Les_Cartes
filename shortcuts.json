@@ -38,7 +38,7 @@
     },
     {
       "id": "linked_cards.next_card",
-      "label": "Naviguer vers la carte liee suivante",
+      "label": "Parcourir les liens dans la miniature d'apercu",
       "scope": "reviewer",
       "default": "n",
       "fallbacks": [
@@ -49,7 +49,7 @@
     },
     {
       "id": "linked_cards.preview_card",
-      "label": "Apercu rapide de la carte liee",
+      "label": "Parcourir les liens de la carte mere et afficher la miniature",
       "scope": "reviewer",
       "default": "p",
       "fallbacks": [
@@ -60,7 +60,7 @@
     },
     {
       "id": "linked_cards.open_browser",
-      "label": "Ouvrir la carte liee dans le navigateur",
+      "label": "Ouvrir l'apercu imbrique du lien ou faire defiler la miniature",
       "scope": "reviewer",
       "default": "r",
       "fallbacks": [

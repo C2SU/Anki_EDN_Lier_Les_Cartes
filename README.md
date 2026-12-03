@@ -1,76 +1,67 @@
-# Anki EDN - Lier les Cartes
+# Anki EDN — Lier les Cartes & Quick Tagger
 
-Interconnectez vos connaissances medicales et naviguez instantanement entre vos cartes.
+Interconnectez vos connaissances médicales, prévisualisez vos fiches au survol et ajoutez des étiquettes à la volée sans jamais interrompre votre séance de révision.
 
-Cet add-on permet d'inserer des liens bidirectionnels intelligents entre vos cartes Anki et d'afficher un apercu complet au survol de la souris sans jamais interrompre votre session de revision.
-
-![Apercu en cours de revision](preview.png)
+![Aperçu en cours de révision](preview.png)
 
 ---
 
-## Demarrage Rapide en 3 Etapes
+## Démarrage rapide en 30 secondes
 
-| Etape | Intitule | Action a realiser |
+1. **Créer un lien (Éditeur)** : placez le curseur dans un champ (`Cartes liées` ou autre), cliquez sur **Lier**, appuyez sur `Ctrl + Alt + L` ou tapez simplement `nid:`, puis double-cliquez sur la carte cible.
+2. **Explorer en révision** : survolez un lien `<kbd>` (ou appuyez sur `P`) pour afficher sa miniature flottante sans quitter votre carte.
+3. **Étiqueter à la volée** : appuyez sur `T` pendant une révision pour consulter, ajouter ou retirer des tags avec suggestions intelligentes.
+
+![Boîte d'insertion rapide de lien](GUI.png)
+
+---
+
+## Toutes les fonctionnalités
+
+### 1. Création & gestion des liens (Éditeur)
+- **Recherche filtrée & mode « Uniquement le recto »** : recherchez par mots-clés, filtrez par paquet ou restreignez la recherche au seul champ question.
+- **Description contextuelle intelligente** : extrait automatiquement l'intitulé pertinent (champ C2 prioritaire pour les cartes EDN). Rappuyer sur `Ctrl + Alt + L` sur un badge `<kbd>` déjà créé remplace ce titre automatique par le recto complet de la carte cible.
+- **Lien miroir & liens transitifs (triangulation `B ↔ C`)** : crée automatiquement le lien réciproque au collage d'un NID ou à l'insertion, et propose de relier entre elles les cartes sœurs lors d'une liaison multiple.
+- **Validation rapide `Ctrl + Entrée`** dans les dialogues de liaison et de miroir ; action **Aller au champ Liens** dans l'éditeur.
+- **Aperçu & ouverture depuis l'éditeur** : maintenez `Alt + survol` sur un lien pour l'inspecter en miniature (`Alt + Z`, `Alt + Flèche gauche` ou bouton souris 3 pour revenir), ou faites `Ctrl + Clic` pour l'ouvrir dans l'explorateur.
+
+### 2. Volet latéral « Assistant de Liens » (`Ctrl + Alt + B`)
+- Affiche en temps réel dans l'éditeur les **liens sortants**, **liens entrants**, **liens réciproques** et des **suggestions automatiques** calculées selon l'item EDN, les sous-spécialités et les mots-clés.
+- Actions en un clic : **+ Ajouter lien** sur une suggestion et **↔ Rendre réciproque** sur un lien à sens unique (navigation clavier `Tab` / `Flèches` / `Entrée` / `Échap`).
+
+### 3. Aperçu flottant, navigation clavier & notation en révision
+- **Miniature flottante redimensionnable** : taille mémorisée manuellement, support tactile par **appui long**, et masquage à la carte des sections secondaires (*Sources*, *Commentaires*, *Tags*, etc.).
+- **Menu contextuel (clic droit sur un lien ou sa miniature)** : *Ouvrir dans l'explorateur*, *Hyperliens*, *Lier cette carte*, *Apprendre maintenant (Learn Now)* et ***Noter*** (*À revoir / Difficile / Bien / Facile* directement sans quitter la carte en cours).
+- **Copie de NID (`Ctrl + Alt + C`)** : disponible dans l'explorateur **et** directement en révision.
+
+### 4. Quick Tagger (`T` en révision)
+- Dialogue modal rapide avec autocomplétion sur tous vos tags et suggestions prédictives dynamiques (co-occurrence d'item EDN, sous-spécialités, mots-clés).
+
+---
+
+## Raccourcis clavier
+
+| Raccourci | Contexte | Action réalisée |
 | :--- | :--- | :--- |
-| **Etape 1** | **Declenchez la recherche** | Dans l'editeur de carte, cliquez sur le bouton **Lier**, appuyez sur `Ctrl+Alt+L`, ou tapez simplement `nid:` dans le texte. |
-| **Etape 2** | **Selectionnez la cible** | Tapez vos mots-cles dans la boite de recherche predictive avec filtrage direct par paquet, puis double-cliquez pour inserer le lien. |
-| **Etape 3** | **Survolez en revision** | En cours d'etude, survolez l'hyperlien pour inspecter la fiche liee en miniature, ou cliquez pour l'ouvrir dans une fenetre separee. |
-
-![Boite d'insertion rapide de lien](GUI.png)
-
----
-
-## Fonctionnalites Cles
-
-- **Apercu interactif au survol** : Affiche une miniature flottante de la note cible lors du passage du curseur sur le lien (en revision, ou via `Alt + survol` dans l'editeur), avec navigation en chaine entre cartes liees directement au curseur et retour arriere (`Alt + Fleche gauche`, `Alt + Z` ou bouton precedent de la souris), sans quitter la fenetre courante.
-- **Description contextuelle intelligente** : Extrait automatiquement l'intitule de la clause pertinente (champ C2 prioritaire pour les cartes EDN) et formate le texte du lien selon l'orientation clinique (Diagnostic, Signes, Traitement). Appuyer une seconde fois sur `Ctrl+Alt+L` sur un badge `<kbd>` deja cree remplace ce titre automatique par le recto complet de la carte cible.
-- **Recherche filtree & multi-fenetres** : Module de recherche rapide integre et ouverture des cartes liees dans des fenetres navigatrices independantes.
-- **Hyperlien direct en revision (`Ctrl+Alt+L`)** : Selectionnez un mot ou une expression directement pendant la revision d'une carte — y compris a l'interieur d'un apercu au survol (preview in review) — et appuyez sur `Ctrl+Alt+L` pour ouvrir le gestionnaire en mode hyperlien sans ouvrir l'editeur ; la carte cible choisie transforme immediatement la selection en lien cliquable dans la carte concernee.
-- **Action Learn Now integree** : Clic droit sur une miniature de lien pour declencher l'apprentissage immediat de la carte associee sans perturber la file d'attente courante.
-- **Personnalisation visuelle EDN** : Reglage des barres verticales de rang (Rang A, Rang B, Rang C) et encadrements discrets par drapeau.
-- **Ajout d'étiquette à la volée (`T`)** : Dialogue modal rapide en cours de révision permettant de consulter, ajouter ou retirer des tags instantanément. Comprend l'autocomplétion sur l'ensemble des tags de la collection et des suggestions intelligentes prédictives adaptées au contenu (co-occurrence avec le même item EDN, sous-spécialités et recoupement lexical).
+| `Ctrl + Alt + L` | Éditeur de note | Ouvrir le gestionnaire de liens (ou importer le recto complet sur un badge existant) |
+| `nid:` | Champ texte | Déclenchement textuel direct de la recherche |
+| `Ctrl + Alt + B` | Éditeur / Révision | Afficher ou masquer le volet Assistant de Liens |
+| `Alt + survol` | Éditeur de note | Aperçu flottant (`Alt + Z` / `Alt + Flèche gauche` / souris 3 pour revenir) |
+| `Ctrl + Clic` | Éditeur de note | Ouvrir la carte liée dans l'explorateur |
+| `Ctrl + Alt + C` | Explorateur & Révision | Copier l'identifiant unique (NID) de la note courante |
+| `P` | Révision | Parcourir les badges de la carte mère et ouvrir la miniature |
+| `N` / `Shift + N` | Révision (aperçu ouvert) | Parcourir les badges à l'intérieur de la miniature |
+| `R` / `Shift + R` | Révision (aperçu ouvert) | Ouvrir l'aperçu imbriqué du badge sélectionné ou faire défiler |
+| `Z` / `Échap` | Révision (aperçu ouvert) | Remonter d'un niveau dans l'historique / Fermer la miniature |
+| `Tab` + `Entrée` | Révision | Ouvrir le lien focalisé dans l'explorateur |
+| `T` | Révision | Ouvrir l'ajout d'étiquette à la volée (Quick Tagger) |
 
 ---
 
-## Raccourcis Clavier
+## Installation & Liens
 
-| Raccourci | Contexte | Action realisee |
-| :--- | :--- | :--- |
-| `Ctrl + Alt + L` | Editeur de note | Ouvrir la fenetre de recherche / creer un lien (ou remplacer le titre par le recto complet si applique sur un badge `<kbd>` existant) |
-| `Ctrl + Alt + L` | Revision (ou apercu en revision) | Ouvrir la fenetre de recherche en mode hyperlien sur le texte selectionne sur la carte ou dans la miniature d'apercu (sans ouvrir l'editeur) |
-| `Alt + survol` | Editeur de note | Afficher l'apercu flottant d'un lien puis naviguer au curseur entre les cartes liees (`Alt + Z` / `Alt + Fleche gauche` pour revenir, clic pour ouvrir) |
-| `Ctrl + Alt + C` | Navigateur (Browser) | Copier l'identifiant unique (NID) de la note selectionnee |
-| `nid:` | Champ texte | Declenchement textuel direct de la recherche |
-| `T` | Révision | Ouvrir la boîte d'ajout d'étiquette à la volée avec suggestions prédictives |
-
----
-
-## Installation
-
-### Via AnkiWeb (Recommande)
-1. Dans Anki, ouvrez le menu `Outils > Modules complementaires > Acquerir des modules complementaires...`
-2. Saisissez le code : **445658251**
-3. Redemarrez Anki.
-
-### Depuis le fichier .ankiaddon
-1. Telechargez le fichier `.ankiaddon` depuis les releases locales ou GitHub.
-2. Dans Anki, ouvrez `Outils > Modules complementaires > Installer depuis un fichier...`
-3. Selectionnez le package et redemarrez Anki.
-
----
-
-## Assistance et Documentation
-
-- Code d'installation AnkiWeb : **445658251**
-- Documentation officielle EDN : [Portail Anki EDN](https://c2su.github.io/Anki_EDN/Anki_EDN.html)
-- Communaute d'entraide : [Serveur Discord EDN](https://discord.gg/2A7zHAEBYt)
-- Code source : [Depot GitHub C2SU/Anki_EDN_Lier_Les_Cartes](https://github.com/C2SU/Anki_EDN_Lier_Les_Cartes)
-- Licence : Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
-
----
-
-## Credits
-
-- **Original Author :** Léo Picat
-- **Author & Maintainer :** Angelo Marcis ([GitHub](https://github.com/Ficello))
-- **Source Code Repository :** [github.com/C2SU/Anki_EDN_Lier_Les_Cartes](https://github.com/C2SU/Anki_EDN_Lier_Les_Cartes)
+- **AnkiWeb** : `Outils > Greffons > Acquérir des greffons...` → code **`445658251`**.
+- **Documentation Anki EDN** : [c2su.github.io/Anki_EDN](https://c2su.github.io/Anki_EDN/)
+- **Discord** : [discord.gg/2A7zHAEBYt](https://discord.gg/2A7zHAEBYt)
+- **Code source** : [github.com/C2SU/Anki_EDN_Lier_Les_Cartes](https://github.com/C2SU/Anki_EDN_Lier_Les_Cartes) (CC BY-SA 4.0)
+- **Crédits** : Léo Picat (auteur original) & Angelo Marcis ([GitHub](https://github.com/Ficello)).

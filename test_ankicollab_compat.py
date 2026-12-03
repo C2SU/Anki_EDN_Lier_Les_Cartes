@@ -583,6 +583,213 @@ def test_editor_js_hover_supports_nested_cursor_navigation():
     assert not stack, f"Unclosed delimiters in js_hover: {stack}"
 
 
+def _make_recording_menu():
+    from PyQt6 import QtCore
+
+    class _FakeMenu(QtCore.QObject):
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+            self.actions = []
+            self.submenus = []
+            self.aboutToHide = MagicMock()
+            self.exec = MagicMock()
+
+        def addAction(self, label):
+            act = MagicMock()
+            act.text.return_value = label
+            self.actions.append(label)
+            return act
+
+        def addMenu(self, label):
+            sub = _make_recording_menu()
+            self.submenus.append((label, sub))
+            self.actions.append(label)
+            return sub
+
+        def addSeparator(self):
+            pass
+
+        def clear(self):
+            self.actions.clear()
+            self.submenus.clear()
+
+    return _FakeMenu()
+
+
+def test_on_js_message_parses_right_click_source():
+    lc.on_js_message([False], "edn_right_click_nid:1700000000123|||HTA|||editor_preview", None)
+    assert lc._last_right_clicked_nid == "1700000000123"
+    assert lc._last_right_clicked_default_text == "HTA"
+    assert lc._last_right_clicked_source == "editor_preview"
+    assert lc._right_clicked_on_preview_page is False
+
+    lc.on_js_message([False], "edn_right_click_nid:1700000000456|||Diabète", None)
+    assert lc._last_right_clicked_nid == "1700000000456"
+    assert lc._last_right_clicked_default_text == "Diabète"
+    assert lc._last_right_clicked_source is None
+
+    lc.on_js_message([False], "edn_right_click_nid:none", None)
+    assert lc._last_right_clicked_nid is None
+    assert lc._last_right_clicked_default_text == ""
+    assert lc._last_right_clicked_source is None
+
+
+def test_on_webview_will_show_context_menu_editor_preview_vs_editor(monkeypatch):
+    class EditorWebView:
+        def window(self):
+            return None
+
+        def eval(self, _js):
+            pass
+
+    webview = EditorWebView()
+    monkeypatch.setattr(lc, "_can_link_from_preview", lambda *a, **kw: True)
+    monkeypatch.setattr(lc, "_is_active_dialog_alive", lambda: False)
+
+    # 1. Right-click inside #edn-preview-box in editor
+    lc.on_js_message([False], "edn_right_click_nid:1700000000123||||||editor_preview", None)
+    menu_preview = _make_recording_menu()
+    lc.on_webview_will_show_context_menu(webview, menu_preview)
+
+    assert "Ouvrir dans l'explorateur" in menu_preview.actions
+    assert "Lier cette carte" in menu_preview.actions
+    assert "Apprendre maintenant" in menu_preview.actions
+    assert "Noter" in menu_preview.actions
+    assert "Hyperliens" not in menu_preview.actions
+
+    # 2. Regular right-click on an editor badge (not in preview box)
+    lc.on_js_message([False], "edn_right_click_nid:1700000000123|||HTA", None)
+    menu_editor = _make_recording_menu()
+    lc.on_webview_will_show_context_menu(webview, menu_editor)
+
+    assert "Ouvrir dans l'explorateur" in menu_editor.actions
+    assert "Hyperliens" in menu_editor.actions
+    assert "Apprendre maintenant" in menu_editor.actions
+    assert "Noter" in menu_editor.actions
+    assert "Lier cette carte" not in menu_editor.actions
+
+
+def test_show_card_context_menu_editor_preview_adds_link_omits_hyperlinks(monkeypatch):
+    eval_calls = []
+
+    class EditorWebView:
+        def window(self):
+            return None
+
+        def eval(self, js):
+            eval_calls.append(js)
+
+        def mapToGlobal(self, pt):
+            return pt
+
+    webview = EditorWebView()
+    created_menus = []
+
+    def _menu_factory(*args, **kwargs):
+        m = _make_recording_menu()
+        created_menus.append(m)
+        return m
+
+    monkeypatch.setattr(sys.modules["aqt.qt"], "QMenu", _menu_factory)
+    monkeypatch.setattr(lc, "_can_link_from_preview", lambda *a, **kw: True)
+    monkeypatch.setattr(lc, "_is_active_dialog_alive", lambda: False)
+
+    lc.show_card_context_menu("1700000000123", pos=(10, 20), webview=webview, source="editor_preview")
+
+    assert created_menus
+    main_menu = created_menus[0]
+    assert "Ouvrir dans l'explorateur" in main_menu.actions
+    assert "Lier cette carte" in main_menu.actions
+    assert "Apprendre maintenant" in main_menu.actions
+    assert "Noter" in main_menu.actions
+    assert "Hyperliens" not in main_menu.actions
+    assert "window._ednContextMenuActive = true;" in eval_calls
+    assert main_menu.exec.called
+
+
+def test_editor_js_includes_editor_preview_context_menu_source():
+    editor = MagicMock()
+    editor.web = MagicMock()
+    lc._do_editor_init(editor)
+
+    eval_scripts = [call.args[0] for call in editor.web.eval.call_args_list if call.args]
+    hover_scripts = [s for s in eval_scripts if "_ednEditorHoverInit" in s]
+    assert len(hover_scripts) == 1
+    js_hover = hover_scripts[0]
+
+    assert "_sendEditorRightClickState" in js_hover
+    assert "editor_preview" in js_hover
+    assert "edn_show_context_menu:" in js_hover
+
+
+def test_append_card_link_to_field_html_avoids_extra_line_breaks():
+    link_b = '<span class="edn-desc">Carte A</span>&nbsp;—&nbsp;<kbd class="clickable_cards" data-nid="111"><span class="edn-nid">111</span></kbd>'
+    link_c = '<span class="edn-desc">Carte C</span>&nbsp;—&nbsp;<kbd class="clickable_cards" data-nid="333"><span class="edn-nid">333</span></kbd>'
+
+    # 1. Exact 15:08 scenario (1643984719229): field ends with </div>
+    existing_div = '<div>Syndrome néphrotique —&nbsp;<kbd class="clickable_cards" data-nid="222"><span class="edn-nid">222</span></kbd></div>'
+    assert lc.append_card_link_to_field_html(existing_div, link_b) == existing_div + link_b
+
+    # 2. Trailing empty block or <br> after </div> must be stripped
+    assert lc.append_card_link_to_field_html(existing_div + '<div><br></div>', link_b) == existing_div + link_b
+    assert lc.append_card_link_to_field_html(existing_div + '<br>', link_b) == existing_div + link_b
+
+    # 3. Trailing <br> / <br/> / <br><br> after inline text -> single <br> separator
+    inline_1 = 'Main —&nbsp;<kbd class="clickable_cards" data-nid="222"><span class="edn-nid">222</span></kbd>'
+    assert lc.append_card_link_to_field_html(inline_1 + '<br>', link_b) == inline_1 + '<br>' + link_b
+    assert lc.append_card_link_to_field_html(inline_1 + '<br/><br>', link_b) == inline_1 + '<br>' + link_b
+
+    # 4. Inline field without trailing <br> -> single <br> separator
+    assert lc.append_card_link_to_field_html(inline_1, link_b) == inline_1 + '<br>' + link_b
+
+    # 5. Visually empty fields -> returns link_html directly
+    for empty_val in ('', '<br>', '<div><br></div>', '<p></p>', '&nbsp;'):
+        assert lc.append_card_link_to_field_html(empty_val, link_b) == link_b
+
+    # 6. Other closing block tags and trailing &nbsp; after </div>
+    assert lc.append_card_link_to_field_html('<p>Texte</p>', link_b) == '<p>Texte</p>' + link_b
+    assert lc.append_card_link_to_field_html('<ul><li>Item</li></ul>', link_b) == '<ul><li>Item</li></ul>' + link_b
+    assert lc.append_card_link_to_field_html('<div>Lien 1</div>&nbsp; ', link_b) == '<div>Lien 1</div>' + link_b
+
+    # 7. Consecutive appends: 2nd link after </div>, then 3rd link after inline 2nd link
+    step2 = lc.append_card_link_to_field_html('<div>L1</div>', link_b)
+    step3 = lc.append_card_link_to_field_html(step2, link_c)
+    assert step3 == f'<div>L1</div>{link_b}<br>{link_c}'
+
+
+def test_add_badge_to_note_does_not_insert_br_after_closing_div(monkeypatch):
+    source_note = MagicMock()
+    source_note.id = 1643985442733
+    source_note.fields = ["Zones préférentielles des œdèmes", ""]
+
+    target_note = MagicMock()
+    target_note.id = 1643984719229
+    initial_field_3 = (
+        '<div>Syndrome néphrotique —&nbsp;'
+        '<kbd class="clickable_cards" contenteditable="false" tabindex="0" data-nid="1643985787973">'
+        '<span class="edn-nid">1643985787973</span></kbd></div>'
+    )
+    target_note.fields = [
+        "Mécanismes de formation des œdèmes généralisés",
+        "",
+        "",
+        initial_field_3,
+    ]
+
+    mock_col = MagicMock()
+    mock_col.get_note.side_effect = lambda nid: source_note if int(nid) == source_note.id else target_note
+    monkeypatch.setattr(lc.mw, "col", mock_col)
+
+    lc._add_badge_to_note(target_note.id, 3, str(source_note.id), "Zones")
+
+    updated = target_note.fields[3]
+    assert updated.startswith(initial_field_3)
+    assert "</div><br>" not in updated
+    assert str(source_note.id) in updated
+    mock_col.update_note.assert_called_once_with(target_note)
+
+
+
 
 
 
